@@ -16,4 +16,31 @@ export class CreateLevelDto {
   @IsOptional()
   @IsInt()
   sortOrder?: number
+
+  @ApiPropertyOptional({ example: "Secondary" })
+  @IsOptional()
+  @IsString()
+  stage?: string
+}
+
+export class UpdateLevelDto {
+  @ApiPropertyOptional({ example: "LVL-K" })
+  @IsOptional()
+  @IsString()
+  levelCode?: string
+
+  @ApiPropertyOptional({ example: "K Level" })
+  @IsOptional()
+  @IsString()
+  title?: string
+
+  @ApiPropertyOptional({ example: 4 })
+  @IsOptional()
+  @IsInt()
+  sortOrder?: number
+
+  @ApiPropertyOptional({ example: "Secondary" })
+  @IsOptional()
+  @IsString()
+  stage?: string
 }

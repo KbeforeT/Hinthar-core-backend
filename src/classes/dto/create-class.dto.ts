@@ -19,6 +19,14 @@ export class CreateClassDto {
   @IsOptional()
   @IsString()
   room?: string | null;
+
+  @IsOptional()
+  @IsString()
+  academicYearId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  campusId?: string | null;
 }
 
 export class UpdateClassDto {
@@ -41,4 +49,12 @@ export class UpdateClassDto {
   @IsOptional()
   @IsString()
   room?: string | null;
+
+  @IsOptional()
+  @IsString()
+  academicYearId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  campusId?: string | null;
 }

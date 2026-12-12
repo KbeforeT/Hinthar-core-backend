@@ -22,10 +22,35 @@ export class CreateStudentDto {
   @IsEmail()
   email?: string
 
+  @ApiPropertyOptional({ example: "2009-05-14" })
+  @IsOptional()
+  @IsString()
+  dateOfBirth?: string
+
+  @ApiPropertyOptional({ example: "11/26/2026" })
+  @IsOptional()
+  @IsString()
+  enrollmentDate?: string
+
+  @ApiPropertyOptional({ example: "09987654321" })
+  @IsOptional()
+  @IsString()
+  guardianContact?: string
+
+  @ApiPropertyOptional({ example: "901234567890A" })
+  @IsOptional()
+  @IsString()
+  examCandidateNumber?: string
+
   @ApiPropertyOptional({ example: "2026" })
   @IsOptional()
   @IsString()
   academicYear?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  academicYearId?: string
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -41,6 +66,11 @@ export class CreateStudentDto {
   @IsOptional()
   @IsString()
   classId?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  className?: string
 
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
@@ -62,6 +92,16 @@ export class CreateStudentDto {
   @IsOptional()
   @IsString()
   parentPhone?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  parentId?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  campusId?: string
 }
 
 export class ToggleFreezeStudentDto {

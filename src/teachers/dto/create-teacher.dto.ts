@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger"
-import { IsEmail, IsNotEmpty, IsOptional, IsString } from "class-validator"
+import { IsEmail, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from "class-validator"
 
 export class CreateTeacherDto {
   @ApiPropertyOptional({ example: "TCH-001" })
@@ -31,6 +31,12 @@ export class CreateTeacherDto {
   @IsOptional()
   @IsString()
   specialty?: string
+
+  @ApiPropertyOptional({ example: 25000 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  hourlyRate?: number
 
   @ApiPropertyOptional({ example: "ACTIVE" })
   @IsOptional()

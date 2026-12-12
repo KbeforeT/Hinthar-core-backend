@@ -10,6 +10,7 @@ export class ClassesService {
     return this.prisma.classGroup.findMany({
       include: {
         level: true,
+        academicYear: true,
         enrollments: {
           where: { status: "ENROLLED" },
           include: {
@@ -54,9 +55,13 @@ export class ClassesService {
         title: dto.title.trim(),
         levelId: dto.levelId || null,
         room: dto.room?.trim() || null,
+        academicYearId: dto.academicYearId || null,
+        campusId: dto.campusId?.trim() || null,
       },
       include: {
         level: true,
+        academicYear: true,
+        campus: true,
         enrollments: {
           where: { status: "ENROLLED" },
           include: { student: { include: { major: true, level: true } } },
@@ -170,10 +175,12 @@ export class ClassesService {
         ...(nextCode ? { classCode: nextCode } : {}),
         ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
         levelId: resolvedLevelId,
+        ...(dto.campusId !== undefined ? { campusId: dto.campusId?.trim() || null } : {}),
         room: dto.room && dto.room.trim() ? dto.room.trim() : null,
       },
       include: {
         level: true,
+        campus: true,
         enrollments: {
           where: { status: "ENROLLED" },
           include: { student: { include: { major: true, level: true } } },

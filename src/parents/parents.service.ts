@@ -8,6 +8,7 @@ export class ParentsService {
 
   findAll() {
     return this.prisma.parent.findMany({
+      where: { deletedAt: null },
       include: {
         students: {
           select: { id: true, uniqueCode: true, name: true, className: true },
@@ -74,6 +75,9 @@ export class ParentsService {
   }
 
   remove(id: string) {
-    return this.prisma.parent.delete({ where: { id } })
+    return this.prisma.parent.update({
+      where: { id },
+      data: { deletedAt: new Date() },
+    })
   }
 }

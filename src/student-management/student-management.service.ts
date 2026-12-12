@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common"
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common"
 import { randomUUID } from "crypto"
 import * as QRCode from "qrcode"
 import { PrismaService } from "../prisma/prisma.service"
@@ -7,12 +7,25 @@ import { CreateStudentDto } from "./dto/create-student.dto"
 const STUDENT_INCLUDE = {
   parent: true,
   level: true,
+  campus: true,
+  academicYearRef: true,
   major: { include: { courses: true } },
   course: true,
   courses: true,
   enrollments: {
     where: { status: "ENROLLED" },
     include: { classGroup: { include: { level: true } } },
+  },
+  studentEnrollments: {
+    where: { deletedAt: null },
+    include: {
+      academicYear: true,
+      campus: true,
+      level: true,
+      classGroup: true,
+      major: true,
+    },
+    orderBy: { createdAt: "desc" as const },
   },
 } as const
 
@@ -22,20 +35,84 @@ export class StudentManagementService {
 
   findAll() {
     return this.prisma.student.findMany({
+      where: { deletedAt: null },
+      omit: { qrCodeData: true },
       include: STUDENT_INCLUDE,
       orderBy: { id: "desc" },
     })
   }
 
+  async getQr(id: number) {
+    const student = await this.prisma.student.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        uniqueCode: true,
+        name: true,
+        checkInToken: true,
+        qrCodeData: true,
+      },
+    })
+    if (!student) {
+      throw new NotFoundException(`Student ${id} not found.`)
+    }
+
+    let qrCodeData = student.qrCodeData
+    if (!qrCodeData) {
+      qrCodeData = await QRCode.toDataURL(student.checkInToken, {
+        width: 320,
+        margin: 2,
+      })
+      await this.prisma.student.update({
+        where: { id },
+        data: { qrCodeData },
+      })
+    }
+
+    return {
+      id: student.id,
+      uniqueCode: student.uniqueCode,
+      name: student.name,
+      checkInToken: student.checkInToken,
+      qrCodeData,
+    }
+  }
+
   async getMeta() {
-    const [levels, courses, classes, majors, parents] = await Promise.all([
-      this.prisma.academicLevel.findMany({ orderBy: [{ sortOrder: "asc" }, { title: "asc" }] }),
-      this.prisma.course.findMany({ orderBy: { title: "asc" } }),
-      this.prisma.classGroup.findMany({ include: { level: true }, orderBy: { title: "asc" } }),
-      this.prisma.major.findMany({ include: { courses: { orderBy: { title: "asc" } } }, orderBy: { title: "asc" } }),
-      this.prisma.parent.findMany({ orderBy: { parentCode: "asc" } }),
+    const [levels, courses, classes, majors, parents, campuses, guides] = await Promise.all([
+      this.prisma.academicLevel.findMany({
+        include: { _count: { select: { classes: true, students: true } } },
+        orderBy: [{ sortOrder: "asc" }, { title: "asc" }],
+      }),
+      this.prisma.course.findMany({ include: { level: true }, orderBy: { title: "asc" } }),
+      this.prisma.classGroup.findMany({
+        include: { level: true, academicYear: true, campus: true },
+        orderBy: { title: "asc" },
+      }),
+      this.prisma.major.findMany({
+        include: { level: true, courses: { orderBy: { title: "asc" } } },
+        orderBy: { title: "asc" },
+      }),
+      this.prisma.parent.findMany({
+        include: {
+          students: { select: { id: true, uniqueCode: true, name: true, className: true } },
+        },
+        orderBy: { parentCode: "asc" },
+      }),
+      this.prisma.campus.findMany({
+        include: {
+          _count: {
+            select: { classes: true, schedules: true, students: true, checkIns: true, guides: true },
+          },
+        },
+        orderBy: { name: "asc" },
+      }),
+      this.prisma.guide.findMany({
+        include: { campus: true, _count: { select: { attendances: true } } },
+        orderBy: { fullName: "asc" },
+      }),
     ])
-    return { levels, courses, classes, majors, parents }
+    return { levels, courses, classes, majors, parents, campuses, guides }
   }
 
   async create(dto: CreateStudentDto) {
@@ -52,8 +129,14 @@ export class StudentManagementService {
       if (dupEmail) throw new ConflictException(`Email ${email} is already linked to another student.`)
     }
 
-    let parentId: string | null = null
-    if (dto.parentCode?.trim() || dto.parentName?.trim()) {
+    let parentId: string | null = dto.parentId?.trim() || null
+    let syncedGuardianContact = dto.guardianContact?.trim() || null
+    if (parentId) {
+      const linkedParent = await this.prisma.parent.findUnique({ where: { id: parentId } })
+      if (linkedParent && !syncedGuardianContact) {
+        syncedGuardianContact = linkedParent.phone || linkedParent.name || null
+      }
+    } else if (dto.parentCode?.trim() || dto.parentName?.trim()) {
       const pCode =
         dto.parentCode?.trim().toUpperCase() ||
         "PAR-" + Math.random().toString(36).substring(2, 8).toUpperCase()
@@ -73,18 +156,16 @@ export class StudentManagementService {
       }
     }
 
-    const allCourseIds = Array.from(new Set((dto.courseIds || []).filter(Boolean)))
-
-    let className: string | null = null
-    if (dto.classId) {
-      const cls = await this.prisma.classGroup.findUnique({
-        where: { id: dto.classId },
-        include: { level: true },
-      })
-      if (cls) {
-        className = cls.level ? `${cls.level.title} - ${cls.title}` : cls.title
-      }
-    }
+    const majorId = dto.majorId?.trim() || null
+    const allCourseIds = (await this.resolveCourseIds(majorId, dto.courseIds)) || []
+    const matchedClass = await this.resolveClassGroup(dto.classId, dto.className)
+    const className = dto.className?.trim() || (matchedClass ? matchedClass.title : null)
+    const levelId = dto.levelId?.trim() || matchedClass?.levelId || null
+    const resolvedYear = await this.resolveAcademicYear(
+      dto.academicYearId,
+      dto.academicYear,
+      matchedClass?.academicYearId
+    )
 
     const checkInToken = randomUUID()
     const qrCodeData = await QRCode.toDataURL(checkInToken, {
@@ -98,9 +179,15 @@ export class StudentManagementService {
         name: dto.name.trim(),
         phone: dto.phone?.trim() || null,
         email,
-        academicYear: dto.academicYear?.trim() || null,
-        levelId: dto.levelId || null,
-        majorId: dto.majorId || null,
+        dateOfBirth: dto.dateOfBirth?.trim() || null,
+        enrollmentDate: dto.enrollmentDate?.trim() || null,
+        guardianContact: syncedGuardianContact,
+        examCandidateNumber: dto.examCandidateNumber?.trim() || null,
+        academicYear: resolvedYear.academicYear,
+        academicYearId: resolvedYear.academicYearId,
+        levelId,
+        majorId,
+        campusId: dto.campusId?.trim() || matchedClass?.campusId || null,
         className,
         checkInToken,
         qrCodeData,
@@ -113,17 +200,70 @@ export class StudentManagementService {
       },
     })
 
-    if (dto.classId) {
+    if (matchedClass) {
       await this.prisma.classEnrollment.upsert({
-        where: { studentId_classId: { studentId: student.id, classId: dto.classId } },
+        where: { studentId_classId: { studentId: student.id, classId: matchedClass.id } },
         update: { status: "ENROLLED" },
-        create: { studentId: student.id, classId: dto.classId, status: "ENROLLED" },
+        create: { studentId: student.id, classId: matchedClass.id, status: "ENROLLED" },
       })
     }
+
+    await this.syncStudentEnrollment(student.id, matchedClass?.id || null)
 
     return this.prisma.student.findUnique({
       where: { id: student.id },
       include: STUDENT_INCLUDE,
+    })
+  }
+
+  private async resolveCourseIds(
+    majorId: string | null | undefined,
+    explicitCourseIds?: unknown
+  ): Promise<string[] | undefined> {
+    if (Array.isArray(explicitCourseIds)) {
+      return Array.from(
+        new Set(
+          explicitCourseIds
+            .map((id) => (typeof id === "string" ? id.trim() : ""))
+            .filter(Boolean)
+        )
+      )
+    }
+
+    if (majorId) {
+      const major = await this.prisma.major.findUnique({
+        where: { id: majorId },
+        include: { courses: { select: { id: true } } },
+      })
+      if (major) {
+        return major.courses.map((c) => c.id)
+      }
+    }
+
+    return undefined
+  }
+
+  private async resolveClassGroup(classId?: string | null, className?: string | null) {
+    const cleanId = typeof classId === "string" ? classId.trim() : ""
+    if (cleanId) {
+      const byId = await this.prisma.classGroup.findUnique({
+        where: { id: cleanId },
+        include: { level: true },
+      })
+      if (byId) return byId
+    }
+
+    const cleanName = typeof className === "string" ? className.trim() : ""
+    if (!cleanName) return null
+
+    return this.prisma.classGroup.findFirst({
+      where: {
+        OR: [
+          { title: { equals: cleanName, mode: "insensitive" } },
+          { classCode: { equals: cleanName, mode: "insensitive" } },
+        ],
+      },
+      include: { level: true },
     })
   }
 
@@ -160,7 +300,57 @@ export class StudentManagementService {
       throw new NotFoundException(`Student ${id} not found.`)
     }
 
-    return this.prisma.student.update({
+    const hasMajorField = "majorId" in (body || {})
+    const nextMajorId = hasMajorField
+      ? typeof body.majorId === "string" && body.majorId.trim()
+        ? body.majorId.trim()
+        : null
+      : existing.majorId
+
+    const hasCourseIdsField = Array.isArray(body?.courseIds)
+    const shouldAutoSyncMajorCourses =
+      !hasCourseIdsField && hasMajorField && nextMajorId !== existing.majorId
+
+    const nextCourseIds = hasCourseIdsField
+      ? await this.resolveCourseIds(nextMajorId, body.courseIds)
+      : shouldAutoSyncMajorCourses
+        ? nextMajorId
+          ? await this.resolveCourseIds(nextMajorId, undefined)
+          : []
+        : undefined
+
+    const hasClassChange = "classId" in (body || {}) || "className" in (body || {})
+    const matchedClass = hasClassChange
+      ? await this.resolveClassGroup(body?.classId, body?.className)
+      : null
+
+    const nextClassName = hasClassChange
+      ? typeof body?.className === "string" && body.className.trim()
+        ? body.className.trim()
+        : matchedClass?.title || null
+      : undefined
+
+    const nextLevelId =
+      "levelId" in (body || {})
+        ? typeof body.levelId === "string" && body.levelId.trim()
+          ? body.levelId.trim()
+          : null
+        : hasClassChange && matchedClass?.levelId
+          ? matchedClass.levelId
+          : undefined
+
+    const hasYearChange = "academicYearId" in (body || {}) || "academicYear" in (body || {})
+    const resolvedNextYear = hasYearChange
+      ? await this.resolveAcademicYear(
+          typeof body?.academicYearId === "string" ? body.academicYearId : null,
+          typeof body?.academicYear === "string" ? body.academicYear : null,
+          hasClassChange ? matchedClass?.academicYearId : null
+        )
+      : hasClassChange && matchedClass?.academicYearId && !existing.academicYearId
+        ? await this.resolveAcademicYear(matchedClass.academicYearId, existing.academicYear, null)
+        : null
+
+    const updated = await this.prisma.student.update({
       where: { id },
       data: {
         ...(typeof body?.uniqueCode === "string" && body.uniqueCode.trim()
@@ -175,20 +365,69 @@ export class StudentManagementService {
         ...("phone" in (body || {})
           ? { phone: typeof body.phone === "string" && body.phone.trim() ? body.phone.trim() : null }
           : {}),
-        ...("academicYear" in (body || {})
+        ...("dateOfBirth" in (body || {})
           ? {
-              academicYear:
-                typeof body.academicYear === "string" && body.academicYear.trim()
-                  ? body.academicYear.trim()
+              dateOfBirth:
+                typeof body.dateOfBirth === "string" && body.dateOfBirth.trim()
+                  ? body.dateOfBirth.trim()
                   : null,
             }
           : {}),
-        ...("className" in (body || {})
+        ...("enrollmentDate" in (body || {})
           ? {
-              className:
-                typeof body.className === "string" && body.className.trim()
-                  ? body.className.trim()
+              enrollmentDate:
+                typeof body.enrollmentDate === "string" && body.enrollmentDate.trim()
+                  ? body.enrollmentDate.trim()
                   : null,
+            }
+          : {}),
+        ...("guardianContact" in (body || {})
+          ? {
+              guardianContact:
+                typeof body.guardianContact === "string" && body.guardianContact.trim()
+                  ? body.guardianContact.trim()
+                  : null,
+            }
+          : {}),
+        ...("examCandidateNumber" in (body || {})
+          ? {
+              examCandidateNumber:
+                typeof body.examCandidateNumber === "string" && body.examCandidateNumber.trim()
+                  ? body.examCandidateNumber.trim()
+                  : null,
+            }
+          : {}),
+        ...(resolvedNextYear
+          ? {
+              academicYear: resolvedNextYear.academicYear,
+              academicYearId: resolvedNextYear.academicYearId,
+            }
+          : {}),
+        ...(hasMajorField ? { majorId: nextMajorId } : {}),
+        ...("parentId" in (body || {})
+          ? {
+              parentId:
+                typeof body.parentId === "string" && body.parentId.trim()
+                  ? body.parentId.trim()
+                  : null,
+            }
+          : {}),
+        ...("campusId" in (body || {})
+          ? {
+              campusId:
+                typeof body.campusId === "string" && body.campusId.trim()
+                  ? body.campusId.trim()
+                  : null,
+            }
+          : hasClassChange && matchedClass?.campusId
+            ? { campusId: matchedClass.campusId }
+            : {}),
+        ...(nextLevelId !== undefined ? { levelId: nextLevelId } : {}),
+        ...(hasClassChange ? { className: nextClassName } : {}),
+        ...(nextCourseIds !== undefined
+          ? {
+              courseId: nextCourseIds[0] || null,
+              courses: { set: nextCourseIds.map((cid) => ({ id: cid })) },
             }
           : {}),
         ...(typeof body?.isFrozen === "boolean"
@@ -203,10 +442,225 @@ export class StudentManagementService {
       },
       include: STUDENT_INCLUDE,
     })
+
+    await this.syncStudentEnrollment(id, matchedClass?.id || null)
+
+    if (hasClassChange) {
+      await this.prisma.classEnrollment.deleteMany({
+        where: {
+          studentId: id,
+          ...(matchedClass ? { classId: { not: matchedClass.id } } : {}),
+        },
+      })
+      if (matchedClass) {
+        await this.prisma.classEnrollment.upsert({
+          where: { studentId_classId: { studentId: id, classId: matchedClass.id } },
+          update: { status: "ENROLLED" },
+          create: { studentId: id, classId: matchedClass.id, status: "ENROLLED" },
+        })
+      }
+    }
+
+    return this.prisma.student.findUnique({
+      where: { id },
+      include: STUDENT_INCLUDE,
+    })
+  }
+
+  private async resolveAcademicYear(
+    academicYearId?: string | null,
+    academicYearLabel?: string | null,
+    fallbackYearId?: string | null
+  ): Promise<{ academicYearId: string | null; academicYear: string | null }> {
+    const targetId = academicYearId?.trim() || fallbackYearId?.trim() || null
+    const targetLabel = academicYearLabel?.trim() || null
+
+    if (targetId) {
+      const byId = await this.prisma.academicYear.findUnique({ where: { id: targetId } })
+      if (byId) {
+        return { academicYearId: byId.id, academicYear: byId.label }
+      }
+    }
+
+    if (targetLabel) {
+      const byLabel = await this.prisma.academicYear.findUnique({ where: { label: targetLabel } })
+      if (byLabel) {
+        return { academicYearId: byLabel.id, academicYear: byLabel.label }
+      }
+      return { academicYearId: null, academicYear: targetLabel }
+    }
+
+    return { academicYearId: null, academicYear: null }
+  }
+
+  private async syncStudentEnrollment(studentId: number, explicitClassId?: string | null) {
+    const st = await this.prisma.student.findUnique({
+      where: { id: studentId },
+      select: {
+        id: true,
+        academicYearId: true,
+        campusId: true,
+        levelId: true,
+        majorId: true,
+        className: true,
+        isFrozen: true,
+      },
+    })
+    if (!st?.academicYearId) return
+
+    const classMatch = explicitClassId
+      ? await this.prisma.classGroup.findUnique({ where: { id: explicitClassId }, select: { id: true, title: true } })
+      : st.className
+        ? await this.prisma.classGroup.findFirst({
+            where: {
+              OR: [
+                { title: { equals: st.className, mode: "insensitive" } },
+                { classCode: { equals: st.className, mode: "insensitive" } },
+              ],
+            },
+            select: { id: true, title: true },
+          })
+        : null
+
+    await this.prisma.studentEnrollment.upsert({
+      where: {
+        studentId_academicYearId: {
+          studentId: st.id,
+          academicYearId: st.academicYearId,
+        },
+      },
+      update: {
+        campusId: st.campusId || null,
+        levelId: st.levelId || null,
+        classId: classMatch?.id || null,
+        majorId: st.majorId || null,
+        className: st.className || classMatch?.title || null,
+        status: st.isFrozen ? "FROZEN" : "ACTIVE",
+        deletedAt: null,
+      },
+      create: {
+        studentId: st.id,
+        academicYearId: st.academicYearId,
+        campusId: st.campusId || null,
+        levelId: st.levelId || null,
+        classId: classMatch?.id || null,
+        majorId: st.majorId || null,
+        className: st.className || classMatch?.title || null,
+        status: st.isFrozen ? "FROZEN" : "ACTIVE",
+      },
+    })
+  }
+
+  async promoteStudents(dto: {
+    studentIds: number[]
+    targetAcademicYearId: string
+    targetClassId?: string
+    targetLevelId?: string
+    targetMajorId?: string
+    targetCampusId?: string
+    notes?: string
+  }) {
+    const ids = Array.from(new Set((dto.studentIds || []).map(Number).filter((n) => n > 0)))
+    if (ids.length === 0) {
+      throw new BadRequestException("Select at least one student to promote.")
+    }
+
+    const targetYear = await this.prisma.academicYear.findUnique({
+      where: { id: dto.targetAcademicYearId },
+    })
+    if (!targetYear) throw new NotFoundException("Target academic year not found.")
+    if (targetYear.isClosed) {
+      throw new BadRequestException("Target academic year is closed.")
+    }
+
+    const targetClass = dto.targetClassId
+      ? await this.prisma.classGroup.findUnique({ where: { id: dto.targetClassId } })
+      : null
+
+    const results = await this.prisma.$transaction(async (tx) => {
+      let promotedCount = 0
+      for (const studentId of ids) {
+        const student = await tx.student.findUnique({ where: { id: studentId } })
+        if (!student || student.deletedAt) continue
+
+        await tx.studentEnrollment.updateMany({
+          where: {
+            studentId,
+            academicYearId: { not: targetYear.id },
+            status: "ACTIVE",
+          },
+          data: { status: "PROMOTED" },
+        })
+
+        const nextLevelId = dto.targetLevelId || targetClass?.levelId || student.levelId || null
+        const nextCampusId = dto.targetCampusId || targetClass?.campusId || student.campusId || null
+        const nextMajorId = dto.targetMajorId !== undefined ? (dto.targetMajorId || null) : student.majorId
+        const nextClassName = targetClass?.title || student.className || null
+
+        await tx.studentEnrollment.upsert({
+          where: {
+            studentId_academicYearId: {
+              studentId,
+              academicYearId: targetYear.id,
+            },
+          },
+          update: {
+            campusId: nextCampusId,
+            levelId: nextLevelId,
+            classId: targetClass?.id || null,
+            majorId: nextMajorId,
+            className: nextClassName,
+            status: student.isFrozen ? "FROZEN" : "ACTIVE",
+            notes: dto.notes?.trim() || null,
+            deletedAt: null,
+          },
+          create: {
+            studentId,
+            academicYearId: targetYear.id,
+            campusId: nextCampusId,
+            levelId: nextLevelId,
+            classId: targetClass?.id || null,
+            majorId: nextMajorId,
+            className: nextClassName,
+            status: student.isFrozen ? "FROZEN" : "ACTIVE",
+            notes: dto.notes?.trim() || null,
+          },
+        })
+
+        await tx.student.update({
+          where: { id: studentId },
+          data: {
+            academicYearId: targetYear.id,
+            academicYear: targetYear.label,
+            campusId: nextCampusId,
+            levelId: nextLevelId,
+            majorId: nextMajorId,
+            className: nextClassName,
+          },
+        })
+
+        if (targetClass) {
+          await tx.classEnrollment.updateMany({
+            where: { studentId, status: "ENROLLED" },
+            data: { status: "PROMOTED" },
+          })
+          await tx.classEnrollment.upsert({
+            where: { studentId_classId: { studentId, classId: targetClass.id } },
+            update: { status: "ENROLLED" },
+            create: { studentId, classId: targetClass.id, status: "ENROLLED" },
+          })
+        }
+
+        promotedCount++
+      }
+      return { promotedCount, targetAcademicYear: targetYear.label }
+    })
+
+    return results
   }
 
   async setFrozen(id: number, isFrozen: boolean) {
-    return this.prisma.student.update({
+    const updated = await this.prisma.student.update({
       where: { id },
       data: {
         isFrozen,
@@ -214,9 +668,25 @@ export class StudentManagementService {
       },
       include: STUDENT_INCLUDE,
     })
+    if (updated.academicYearId) {
+      await this.prisma.studentEnrollment.updateMany({
+        where: { studentId: id, academicYearId: updated.academicYearId },
+        data: { status: isFrozen ? "FROZEN" : "ACTIVE" },
+      })
+    }
+    return updated
   }
 
   remove(id: number) {
-    return this.prisma.student.delete({ where: { id } })
+    return this.prisma.student.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(),
+        isFrozen: true,
+        accountStatus: "FROZEN",
+        isTokenActive: false,
+      },
+      include: STUDENT_INCLUDE,
+    })
   }
 }

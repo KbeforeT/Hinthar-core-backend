@@ -3,7 +3,10 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
 } from "@nestjs/common"
 import { PrismaService } from "../../prisma/prisma.service"
 import { toLocalDateString } from "../../common/utils/date.util"
@@ -15,8 +18,51 @@ import {
 } from "./dto/attendance.dto"
 
 @Injectable()
-export class AttendanceService {
+export class AttendanceService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(AttendanceService.name)
+  private archiveTimer: NodeJS.Timeout | null = null
+  private lastAutoArchivedDate = ""
+
   constructor(private readonly prisma: PrismaService) {}
+
+  onModuleInit() {
+    this.archiveTimer = setInterval(() => {
+      void this.runAutoArchiveCheck()
+    }, 60_000)
+  }
+
+  onModuleDestroy() {
+    if (this.archiveTimer) {
+      clearInterval(this.archiveTimer)
+      this.archiveTimer = null
+    }
+  }
+
+  private async runAutoArchiveCheck() {
+    const now = new Date()
+    const hour = now.getHours()
+    const minute = now.getMinutes()
+    if (hour < 16 || (hour === 16 && minute < 30)) return
+
+    const today = toLocalDateString(now)
+    if (this.lastAutoArchivedDate === today) return
+
+    try {
+      const existing = await this.prisma.dailyArchive.findUnique({
+        where: { date: today },
+        select: { id: true },
+      })
+      if (existing) {
+        this.lastAutoArchivedDate = today
+        return
+      }
+      await this.createArchive({ date: today })
+      this.lastAutoArchivedDate = today
+      this.logger.log(`Auto-archived 4:30 PM DailyArchive for ${today}`)
+    } catch (err) {
+      this.logger.warn(`Auto-archive check failed for ${today}: ${String(err)}`)
+    }
+  }
 
   // ==========================================
   // STATION 1 & 2: KIOSK -> PENDING QUEUE (POSTGRES-BACKED)
@@ -167,10 +213,13 @@ export class AttendanceService {
     const date = dateParam || toLocalDateString()
 
     const [students, checkIns] = await Promise.all([
-      this.prisma.student.findMany({ orderBy: { uniqueCode: "asc" } }),
+      this.prisma.student.findMany({
+        omit: { qrCodeData: true },
+        orderBy: { uniqueCode: "asc" },
+      }),
       this.prisma.checkIn.findMany({
         where: { date },
-        include: { student: true },
+        include: { student: { omit: { qrCodeData: true } } },
         orderBy: { timestamp: "desc" },
       }),
     ])
@@ -183,7 +232,6 @@ export class AttendanceService {
       name: s.name,
       className: s.className,
       checkInToken: s.checkInToken,
-      qrCodeData: s.qrCodeData,
       isFrozen: s.isFrozen,
       checkIn: checkInByStudent.get(s.id) ?? null,
     }))
@@ -217,8 +265,11 @@ export class AttendanceService {
     const date = dto.date || toLocalDateString()
 
     const [students, checkIns] = await Promise.all([
-      this.prisma.student.findMany({ orderBy: { uniqueCode: "asc" } }),
-      this.prisma.checkIn.findMany({ where: { date } }),
+      this.prisma.student.findMany({
+        where: { deletedAt: null },
+        orderBy: { uniqueCode: "asc" },
+      }),
+      this.prisma.checkIn.findMany({ where: { date, deletedAt: null } }),
     ])
 
     const checkInByStudent = new Map(checkIns.map((c) => [c.studentId, c]))

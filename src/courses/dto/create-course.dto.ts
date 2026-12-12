@@ -16,4 +16,31 @@ export class CreateCourseDto {
   @IsOptional()
   @IsString()
   description?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  levelId?: string | null
+}
+
+export class UpdateCourseDto {
+  @ApiPropertyOptional({ example: "SUB-BIO-101" })
+  @IsOptional()
+  @IsString()
+  courseCode?: string
+
+  @ApiPropertyOptional({ example: "Biology" })
+  @IsOptional()
+  @IsString()
+  title?: string
+
+  @ApiPropertyOptional({ example: "Optional credits, syllabus, or room notes" })
+  @IsOptional()
+  @IsString()
+  description?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  levelId?: string | null
 }

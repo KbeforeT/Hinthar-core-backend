@@ -8,7 +8,7 @@ export class TeachersService {
 
   findAll() {
     return this.prisma.teacher.findMany({
-      orderBy: { createdAt: "desc" },
+      orderBy: { fullName: "asc" },
     })
   }
 
@@ -31,6 +31,7 @@ export class TeachersService {
         phone: dto.phone?.trim() || null,
         email: dto.email?.trim().toLowerCase() || null,
         specialty: dto.specialty?.trim() || null,
+        hourlyRate: dto.hourlyRate ?? null,
         status: dto.status?.trim() || "ACTIVE",
       },
     })
@@ -45,6 +46,7 @@ export class TeachersService {
       phone?: string | null
       email?: string | null
       specialty?: string | null
+      hourlyRate?: number | null
       status?: string
     },
   ) {
@@ -71,6 +73,14 @@ export class TeachersService {
         ...(body.phone !== undefined ? { phone: body.phone?.trim() || null } : {}),
         ...(body.email !== undefined ? { email: body.email?.trim().toLowerCase() || null } : {}),
         ...(body.specialty !== undefined ? { specialty: body.specialty?.trim() || null } : {}),
+        ...(body.hourlyRate !== undefined
+          ? {
+              hourlyRate:
+                body.hourlyRate === null || body.hourlyRate === ("" as unknown)
+                  ? null
+                  : Number(body.hourlyRate),
+            }
+          : {}),
         ...(body.status !== undefined ? { status: body.status?.trim() || existing.status } : {}),
       },
     })

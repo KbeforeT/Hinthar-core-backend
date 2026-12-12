@@ -27,6 +27,7 @@ export class StudentsService {
 
   async findAll() {
     const students = await this.prisma.student.findMany({
+      omit: { qrCodeData: true },
       orderBy: { uniqueCode: "asc" },
     })
     return { students }

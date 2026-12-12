@@ -11,6 +11,7 @@ import { StaffRole } from "@prisma/client"
 import { Roles } from "../../common/decorators/roles.decorator"
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../../common/guards/roles.guard"
+import { ScopeGuard } from "../../common/guards/scope.guard"
 import {
   BulkImportStudentsDto,
   CreateStudentDto,
@@ -18,8 +19,8 @@ import {
 } from "./dto/students.dto"
 import { StudentsService } from "./students.service"
 
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(StaffRole.ADMIN)
+@UseGuards(JwtAuthGuard, ScopeGuard, RolesGuard)
+@Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
 @Controller("students")
 export class StudentsController {
   constructor(private readonly studentsService: StudentsService) {}

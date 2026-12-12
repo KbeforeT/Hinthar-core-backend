@@ -1,26 +1,58 @@
-﻿import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post } from "@nestjs/common"
+﻿import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, UseGuards } from "@nestjs/common"
 import { ApiTags } from "@nestjs/swagger"
+import { StaffRole } from "@prisma/client"
+import { Roles } from "../common/decorators/roles.decorator"
+import { JwtAuthGuard } from "../common/guards/jwt-auth.guard"
+import { RolesGuard } from "../common/guards/roles.guard"
+import { ScopeGuard } from "../common/guards/scope.guard"
 import { CreateStudentDto, ToggleFreezeStudentDto } from "./dto/create-student.dto"
 import { StudentManagementService } from "./student-management.service"
 
 @ApiTags("student-management")
+@UseGuards(JwtAuthGuard, ScopeGuard, RolesGuard)
+@Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
 @Controller("student-management")
 export class StudentManagementController {
   constructor(private readonly service: StudentManagementService) {}
 
+  @Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.FINANCE_ADMIN)
   @Get()
   findAll() {
     return this.service.findAll()
   }
 
+  @Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.FINANCE_ADMIN)
   @Get("meta")
   getMeta() {
     return this.service.getMeta()
   }
 
+  @Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.FINANCE_ADMIN)
+  @Get(":id/qr")
+  getQr(@Param("id", ParseIntPipe) id: number) {
+    return this.service.getQr(id)
+  }
+
   @Post()
   create(@Body() dto: CreateStudentDto) {
     return this.service.create(dto)
+  }
+
+  @Post("promote")
+  @Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN, StaffRole.ACADEMIC_ADMIN)
+  promoteStudents(
+    @Body()
+    body: {
+      studentIds: number[]
+      targetAcademicYearId: string
+      targetClassId?: string
+      targetLevelId?: string
+      targetMajorId?: string
+      targetCampusId?: string
+      notes?: string
+    }
+  ) {
+    return this.service.promoteStudents(body)
   }
 
   @Patch(":id/regenerate-qr")

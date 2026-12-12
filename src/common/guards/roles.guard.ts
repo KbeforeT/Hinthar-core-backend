@@ -18,7 +18,7 @@ export class RolesGuard implements CanActivate {
       context.getClass(),
     ])
     if (!requiredRoles || requiredRoles.length === 0) {
-      return true
+      throw new ForbiddenException("Role permissions are not configured for this route.")
     }
 
     const req = context.switchToHttp().getRequest()

@@ -1,10 +1,17 @@
 import { ValidationPipe } from "@nestjs/common"
 import { NestFactory } from "@nestjs/core"
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger"
+import helmet from "helmet"
 import { AppModule } from "./app.module"
+import { getJwtSecret } from "./common/jwt-secret"
 
 async function bootstrap() {
+  getJwtSecret() // fail fast if JWT_SECRET is missing/weak
+  const isProd = process.env.NODE_ENV === "production"
   const app = await NestFactory.create(AppModule)
+  app.use(helmet())
+  app.enableShutdownHooks()
+  app.getHttpAdapter().getInstance().set("trust proxy", 1)
 
   const allowedOrigins = (process.env.ALLOWED_ORIGINS || "http://localhost:3001")
     .split(",")
@@ -25,6 +32,7 @@ async function bootstrap() {
     })
   )
 
+  if (!isProd) {
   const config = new DocumentBuilder()
     .setTitle("Hinthar Core API")
     .setDescription("Gate Check-In, Students, Auth & School Core Endpoints")
@@ -33,9 +41,10 @@ async function bootstrap() {
     .build()
   const document = SwaggerModule.createDocument(app, config)
   SwaggerModule.setup("api/docs", app, document)
+  }
 
   const port = Number(process.env.PORT) || 8000
-  await app.listen(port, "0.0.0.0")
+  await app.listen(port, process.env.HOST || (isProd ? "127.0.0.1" : "0.0.0.0"))
   console.log(`Hinthar Core Backend running at http://localhost:${port}/api/v1`)
   console.log(`API Docs (Swagger) at http://localhost:${port}/api/docs`)
 }
