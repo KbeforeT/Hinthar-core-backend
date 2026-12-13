@@ -1,4 +1,5 @@
-import { IsOptional, IsString } from "class-validator";
+import { DeliveryMode } from "@prisma/client";
+import { IsEnum, IsOptional, IsString } from "class-validator";
 
 export class CreateClassDto {
   @IsOptional()
@@ -27,6 +28,10 @@ export class CreateClassDto {
   @IsOptional()
   @IsString()
   campusId?: string | null;
+
+  @IsOptional()
+  @IsEnum(DeliveryMode)
+  deliveryMode?: DeliveryMode;
 }
 
 export class UpdateClassDto {
@@ -57,4 +62,8 @@ export class UpdateClassDto {
   @IsOptional()
   @IsString()
   campusId?: string | null;
+
+  @IsOptional()
+  @IsEnum(DeliveryMode)
+  deliveryMode?: DeliveryMode;
 }

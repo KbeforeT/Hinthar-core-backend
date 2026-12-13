@@ -126,7 +126,8 @@ function normalizeCampus(room?: string | null): string {
   if (!low || low.includes("padauk") || low.includes("paduk")) return "Shwe Padauk"
   if (low.includes("hinthar")) return "Shwe Hinthar"
   if (low.includes("ywama")) return "Ywama"
-  if (low.includes("online")) return "Online"
+  // Online is a deliveryMode inside a host campus, never a standalone campus.
+  if (low.includes("online")) return "Shwe Padauk"
   return raw
 }
 

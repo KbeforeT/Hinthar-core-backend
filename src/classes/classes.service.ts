@@ -1,4 +1,5 @@
 ﻿import { ConflictException, Injectable } from "@nestjs/common"
+import { DeliveryMode } from "@prisma/client"
 import { PrismaService } from "../prisma/prisma.service"
 import { CreateClassDto } from "./dto/create-class.dto"
 
@@ -49,6 +50,22 @@ export class ClassesService {
     const dupCode = await this.prisma.classGroup.findUnique({ where: { classCode } })
     if (dupCode) throw new ConflictException(`Class code ${classCode} already exists.`)
 
+    let campusId = dto.campusId?.trim() || null
+    if (!campusId && dto.room) {
+      const low = dto.room.toLowerCase()
+      const matchedName = low.includes("hinthar")
+        ? "Shwe Hinthar"
+        : low.includes("ywama")
+          ? "Ywama"
+          : low.includes("padauk")
+            ? "Shwe Padauk"
+            : null
+      if (matchedName) {
+        const c = await this.prisma.campus.findFirst({ where: { name: matchedName, deletedAt: null } })
+        if (c) campusId = c.id
+      }
+    }
+
     return this.prisma.classGroup.create({
       data: {
         classCode,
@@ -56,7 +73,8 @@ export class ClassesService {
         levelId: dto.levelId || null,
         room: dto.room?.trim() || null,
         academicYearId: dto.academicYearId || null,
-        campusId: dto.campusId?.trim() || null,
+        campusId,
+        deliveryMode: dto.deliveryMode ?? DeliveryMode.IN_PERSON,
       },
       include: {
         level: true,
