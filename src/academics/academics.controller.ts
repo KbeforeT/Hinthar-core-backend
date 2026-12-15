@@ -9,8 +9,6 @@ import { AcademicsService } from "./academics.service"
 import {
   AssignClassYearDto,
   CreateAcademicYearDto,
-  CreateClassSubjectDto,
-  CreateSubjectDto,
   CreateSubjectSessionDto,
   CreateTeacherCoverSessionDto,
   CreateTermDto,
@@ -125,12 +123,6 @@ export class AcademicsController {
   }
 
   @Get("subjects") listSubjects() { return this.svc.listSubjects() }
-  @Post("subjects") createSubject(@Body() dto: CreateSubjectDto) { return this.svc.createSubject(dto) }
-
-  @Get("class-subjects")
-  @ApiQuery({ name: "classId", required: false })
-  listClassSubjects(@Query("classId") classId?: string) { return this.svc.listClassSubjects(classId) }
-  @Post("class-subjects") assign(@Body() dto: CreateClassSubjectDto) { return this.svc.assignClassSubject(dto) }
 
   @Get("sessions") sessionsForDate(@Query("date") date: string) { return this.svc.sessionsForDate(date) }
   @Get("sessions/:sessionId/roster") roster(@Param("sessionId") id: string) { return this.svc.getSessionRoster(id) }

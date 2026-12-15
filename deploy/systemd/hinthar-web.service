@@ -5,7 +5,9 @@ After=network.target hinthar-api.service
 [Service]
 User=hinthar
 WorkingDirectory=/opt/hinthar/hinthar-student-service-admin
-EnvironmentFile=/etc/hinthar/web.env
+Environment=NODE_ENV=production
+Environment=TZ=Asia/Yangon
+EnvironmentFile=/opt/hinthar/hinthar-student-service-admin/.env.local
 ExecStart=/usr/bin/npm start -- -H 127.0.0.1 -p 3000
 Restart=always
 RestartSec=3

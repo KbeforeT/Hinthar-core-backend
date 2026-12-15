@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } fro
 import { ApiTags } from "@nestjs/swagger"
 import { StaffRole } from "@prisma/client"
 import { CurrentScope } from "../common/decorators/current-scope.decorator"
+import { schoolMonth } from "../common/utils/date.util"
 import { Roles } from "../common/decorators/roles.decorator"
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../common/guards/roles.guard"
@@ -28,7 +29,7 @@ export class FinanceController {
     @Query("campusId") campusId?: string,
     @CurrentScope() scope?: RequestScope,
   ) {
-    const targetMonth = month?.trim() || new Date().toISOString().slice(0, 7)
+    const targetMonth = month?.trim() || schoolMonth()
     return this.svc.getMonthlySummary(targetMonth, resolveScopedCampusId(scope, campusId))
   }
 

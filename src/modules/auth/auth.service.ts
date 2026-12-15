@@ -1,22 +1,37 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from "@nestjs/common"
 import { StaffRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
 import { SignJWT, createRemoteJWKSet, jwtVerify } from "jose"
 import { PrismaService } from "../../prisma/prisma.service"
-import { SERVER_BOOT_ID } from "../../common/boot-id"
 import { getJwtSecret } from "../../common/jwt-secret"
-import { randomInt, createHash, timingSafeEqual } from "crypto"
+import { DEFAULT_CAMPUS_CODE } from "../../common/guards/scope.guard"
+import { randomBytes, randomInt, createHash, timingSafeEqual } from "crypto"
 import { MailerService } from "./mailer.service"
-import { ChangePasswordDto, CreateStaffDto, LoginDto } from "./dto/auth.dto"
+import {
+  ChangePasswordDto,
+  CreateStaffDto,
+  CreateSuperAdminDto,
+  LoginDto,
+} from "./dto/auth.dto"
 
 const OTP_TTL_MINUTES = 5
 const OTP_MAX_ATTEMPTS = 5
 const OTP_RESEND_COOLDOWN_MS = 30_000
+const ACCESS_TOKEN_TTL = "15m"
+const ACCESS_TOKEN_EXPIRES_IN_SECONDS = 900
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const RETIRED_EMAILS = new Set(["admin@hinthar.edu.mm"])
+
+function hashRefreshToken(rawToken: string): string {
+  return createHash("sha256").update(rawToken).digest("hex")
+}
 
 const GOOGLE_JWKS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"))
 const GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"]
@@ -32,18 +47,56 @@ export class AuthService {
     return getJwtSecret()
   }
 
+  private async getDefaultCampusId(): Promise<string | null> {
+    const sp = await this.prisma.campus.findFirst({
+      where: {
+        deletedAt: null,
+        OR: [{ campusCode: DEFAULT_CAMPUS_CODE }, { name: "Shwe Padauk" }],
+      },
+      select: { id: true },
+    })
+    return sp?.id ?? null
+  }
+
+  private async writeAuthAudit(params: {
+    actorId: number
+    actorEmail: string
+    actorRole: string
+    method: string
+    path: string
+    action: string
+    entityId: string
+    payload?: Record<string, unknown>
+  }) {
+    await this.prisma.auditLog.create({
+      data: {
+        actorId: params.actorId,
+        actorEmail: params.actorEmail,
+        actorRole: params.actorRole,
+        method: params.method,
+        path: params.path,
+        entity: "StaffUser",
+        entityId: params.entityId,
+        action: params.action,
+        payloadJson: params.payload ? JSON.stringify(params.payload) : null,
+      },
+    })
+  }
+
   async login(dto: LoginDto) {
     const email = dto.email.trim().toLowerCase()
+    if (RETIRED_EMAILS.has(email)) {
+      throw new UnauthorizedException("Invalid email or password.")
+    }
     const user = await this.prisma.staffUser.findUnique({ where: { email } })
 
     if (!user || !user.isActive || !(await bcrypt.compare(dto.password, user.passwordHash))) {
       throw new UnauthorizedException("Invalid email or password.")
     }
 
-    if (process.env.OTP_ENABLED === "false") {
-      return this.issueStaffSession(user)
-    }
-    return this.startOtpChallenge(user)
+    // Confirmed policy: Email + Password logs in directly without OTP;
+    // only "Continue with Google" requires the 6-digit email OTP challenge.
+    return this.issueStaffSession(user)
   }
 
   private otpHash(challengeId: string, code: string) {
@@ -59,7 +112,6 @@ export class AuthService {
 
   private async startOtpChallenge(user: { id: number; email: string }) {
     const code = String(randomInt(0, 1_000_000)).padStart(6, "0")
-    // Invalidate previous open challenges for this user
     await this.prisma.loginOtp.updateMany({
       where: { staffUserId: user.id, consumedAt: null },
       data: { consumedAt: new Date() },
@@ -115,7 +167,6 @@ export class AuthService {
     if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
       throw generic
     }
-    // Atomically consume so a code can only be used once
     const consumed = await this.prisma.loginOtp.updateMany({
       where: { id: ch.id, consumedAt: null },
       data: { consumedAt: new Date() },
@@ -129,12 +180,21 @@ export class AuthService {
     return this.issueStaffSession(user)
   }
 
+  private async revokeAllUserRefreshTokens(staffUserId: number) {
+    if (!this.prisma.refreshToken?.updateMany) return
+    await this.prisma.refreshToken.updateMany({
+      where: { staffUserId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    })
+  }
+
   private async issueStaffSession(user: {
     id: number
     email: string
     name: string | null
     role: StaffRole
     campusId: string | null
+    tokenVersion: number
   }) {
     const token = await new SignJWT({
       aud: "internal",
@@ -142,16 +202,28 @@ export class AuthService {
       email: user.email,
       role: user.role,
       campusId: user.campusId ?? null,
-      bootId: SERVER_BOOT_ID,
+      tokenVersion: user.tokenVersion,
     })
       .setProtectedHeader({ alg: "HS256" })
       .setIssuedAt()
-      .setExpirationTime("24h")
+      .setExpirationTime(ACCESS_TOKEN_TTL)
       .sign(this.getSecret())
+
+    const refreshToken = randomBytes(32).toString("hex")
+    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS)
+    await this.prisma.refreshToken.create({
+      data: {
+        staffUserId: user.id,
+        tokenHash: hashRefreshToken(refreshToken),
+        expiresAt,
+      },
+    })
 
     return {
       ok: true,
       accessToken: token,
+      refreshToken,
+      expiresIn: ACCESS_TOKEN_EXPIRES_IN_SECONDS,
       user: {
         id: user.id,
         email: user.email,
@@ -161,6 +233,142 @@ export class AuthService {
       },
     }
   }
+
+  async refreshSession(rawToken: string) {
+    const clean = rawToken?.trim()
+    if (!clean) {
+      throw new UnauthorizedException("Refresh token is required.")
+    }
+
+    const tokenHash = hashRefreshToken(clean)
+    const record = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash },
+      include: { staffUser: true },
+    })
+
+    if (!record) {
+      throw new UnauthorizedException("Invalid refresh token.")
+    }
+
+    // Reuse detection: if a previously revoked token is replayed, revoke all user sessions
+    if (record.revokedAt) {
+      await this.revokeAllUserRefreshTokens(record.staffUserId)
+      throw new UnauthorizedException("Refresh token has been revoked. Please sign in again.")
+    }
+
+    if (record.expiresAt <= new Date()) {
+      await this.prisma.refreshToken.update({
+        where: { id: record.id },
+        data: { revokedAt: new Date() },
+      })
+      throw new UnauthorizedException("Refresh token has expired. Please sign in again.")
+    }
+
+    if (!record.staffUser || !record.staffUser.isActive) {
+      await this.revokeAllUserRefreshTokens(record.staffUserId)
+      throw new UnauthorizedException("Account is inactive or has been revoked.")
+    }
+
+    // Rotate atomically: revoke old token, then issue a new pair
+    const newRefreshToken = randomBytes(32).toString("hex")
+    const newExpiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS)
+
+    await this.prisma.$transaction([
+      this.prisma.refreshToken.update({
+        where: { id: record.id },
+        data: { revokedAt: new Date() },
+      }),
+      this.prisma.refreshToken.create({
+        data: {
+          staffUserId: record.staffUser.id,
+          tokenHash: hashRefreshToken(newRefreshToken),
+          expiresAt: newExpiresAt,
+        },
+      }),
+    ])
+
+    const accessToken = await new SignJWT({
+      aud: "internal",
+      userId: record.staffUser.id,
+      email: record.staffUser.email,
+      role: record.staffUser.role,
+      campusId: record.staffUser.campusId ?? null,
+      tokenVersion: record.staffUser.tokenVersion,
+    })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt()
+      .setExpirationTime(ACCESS_TOKEN_TTL)
+      .sign(this.getSecret())
+
+    return {
+      ok: true,
+      accessToken,
+      refreshToken: newRefreshToken,
+      expiresIn: ACCESS_TOKEN_EXPIRES_IN_SECONDS,
+      user: {
+        id: record.staffUser.id,
+        email: record.staffUser.email,
+        name: record.staffUser.name,
+        role: record.staffUser.role,
+        campusId: record.staffUser.campusId ?? null,
+      },
+    }
+  }
+
+  async logout(rawToken?: string) {
+    const clean = rawToken?.trim()
+    if (clean) {
+      await this.prisma.refreshToken.updateMany({
+        where: { tokenHash: hashRefreshToken(clean), revokedAt: null },
+        data: { revokedAt: new Date() },
+      })
+    }
+    return { ok: true }
+  }
+
+  async listActiveSessions(staffUserId: number) {
+    const sessions = await this.prisma.refreshToken.findMany({
+      where: {
+        staffUserId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      select: {
+        id: true,
+        createdAt: true,
+        expiresAt: true,
+      },
+      orderBy: { createdAt: "desc" },
+    })
+    return { sessions }
+  }
+
+  async revokeSession(staffUserId: number, sessionId: string) {
+    const record = await this.prisma.refreshToken.findUnique({
+      where: { id: sessionId },
+      select: { id: true, staffUserId: true, revokedAt: true },
+    })
+    if (!record || record.staffUserId !== staffUserId) {
+      throw new NotFoundException("Session not found.")
+    }
+    if (!record.revokedAt) {
+      await this.prisma.refreshToken.update({
+        where: { id: sessionId },
+        data: { revokedAt: new Date() },
+      })
+    }
+    return { ok: true }
+  }
+
+  async revokeAllSessions(staffUserId: number) {
+    await this.prisma.staffUser.update({
+      where: { id: staffUserId },
+      data: { tokenVersion: { increment: 1 } },
+    })
+    await this.revokeAllUserRefreshTokens(staffUserId)
+    return { ok: true }
+  }
+
   async googleLogin(idToken: string, appType: "internal" | "portal" = "internal") {
     const cleanToken = idToken?.trim()
     if (!cleanToken) {
@@ -172,8 +380,6 @@ export class AuthService {
       throw new UnauthorizedException("Google sign-in is not configured on this server.")
     }
 
-    // Verify the GIS ID token locally against Google's JWKS (signature, expiry,
-    // issuer and audience) instead of calling the rate-limited tokeninfo endpoint.
     let email: string
     try {
       const { payload } = await jwtVerify(cleanToken, GOOGLE_JWKS, {
@@ -204,7 +410,6 @@ export class AuthService {
           studentId: student.id,
           email,
           name: student.name,
-          bootId: SERVER_BOOT_ID,
         })
           .setProtectedHeader({ alg: "HS256" })
           .setIssuedAt()
@@ -227,7 +432,6 @@ export class AuthService {
           parentId: guardian.id,
           email,
           name: guardian.name,
-          bootId: SERVER_BOOT_ID,
         })
           .setProtectedHeader({ alg: "HS256" })
           .setIssuedAt()
@@ -241,7 +445,7 @@ export class AuthService {
       }
 
       const teacher = await this.prisma.teacher.findFirst({
-        where: { email: { equals: email, mode: "insensitive" } },
+        where: { email: { equals: email, mode: "insensitive" }, deletedAt: null },
       })
       if (teacher) {
         const token = await new SignJWT({
@@ -250,7 +454,6 @@ export class AuthService {
           teacherId: teacher.id,
           email,
           name: teacher.fullName,
-          bootId: SERVER_BOOT_ID,
         })
           .setProtectedHeader({ alg: "HS256" })
           .setIssuedAt()
@@ -268,35 +471,19 @@ export class AuthService {
       )
     }
 
+    if (RETIRED_EMAILS.has(email)) {
+      throw new UnauthorizedException("This account has been retired.")
+    }
+
     const staff = await this.prisma.staffUser.findUnique({ where: { email } })
     if (!staff || !staff.isActive) {
       throw new UnauthorizedException(`No active internal staff account found for ${email}.`)
     }
 
-    const token = await new SignJWT({
-      aud: "internal",
-      userId: staff.id,
-      email: staff.email,
-      role: staff.role,
-      campusId: staff.campusId ?? null,
-      bootId: SERVER_BOOT_ID,
-    })
-      .setProtectedHeader({ alg: "HS256" })
-      .setIssuedAt()
-      .setExpirationTime("24h")
-      .sign(this.getSecret())
-
-    return {
-      ok: true,
-      accessToken: token,
-      user: {
-        id: staff.id,
-        email: staff.email,
-        name: staff.name,
-        role: staff.role,
-        campusId: staff.campusId ?? null,
-      },
+    if (process.env.OTP_ENABLED === "false") {
+      return this.issueStaffSession(staff)
     }
+    return this.startOtpChallenge(staff)
   }
 
   async getProfile(userId: number) {
@@ -324,17 +511,200 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(dto.newPassword, 12)
     await this.prisma.staffUser.update({
       where: { id: userId },
-      data: { passwordHash },
+      data: { passwordHash, tokenVersion: { increment: 1 } },
     })
+    await this.revokeAllUserRefreshTokens(userId)
 
     return { ok: true, message: "Password updated successfully." }
   }
 
-  async createStaff(dto: CreateStaffDto) {
+  // =========================================================================
+  // PLACE 1: Normal ADMIN & Operational Staff Accounts (Excludes SUPER_ADMIN)
+  // =========================================================================
+  async listStaffAccounts() {
+    const staff = await this.prisma.staffUser.findMany({
+      where: { role: { not: StaffRole.SUPER_ADMIN } },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        campusId: true,
+        isActive: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+      orderBy: [{ role: "asc" }, { createdAt: "desc" }],
+    })
+    return { staff }
+  }
+
+  async createStaff(
+    dto: CreateStaffDto,
+    actor: { userId: number; email: string; role: string },
+  ) {
+    if (dto.role === StaffRole.SUPER_ADMIN) {
+      throw new ForbiddenException(
+        "SUPER_ADMIN accounts cannot be created from the Staff endpoint. Use the Super Admin Vault.",
+      )
+    }
+
     const email = dto.email.trim().toLowerCase()
+    if (RETIRED_EMAILS.has(email)) {
+      throw new BadRequestException("This reserved email address is retired and cannot be used.")
+    }
+
     const exists = await this.prisma.staffUser.findUnique({ where: { email } })
     if (exists) {
       throw new ConflictException("A staff account with this email already exists.")
+    }
+
+    const role = dto.role || StaffRole.STAFF
+    const defaultCampusId =
+      role === StaffRole.ADMIN ? null : await this.getDefaultCampusId()
+    const passwordHash = await bcrypt.hash(dto.password, 12)
+
+    const created = await this.prisma.staffUser.create({
+      data: {
+        email,
+        passwordHash,
+        name: dto.name.trim(),
+        fullName: dto.name.trim(),
+        role,
+        campusId: defaultCampusId,
+      },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        campusId: true,
+        isActive: true,
+        createdAt: true,
+      },
+    })
+
+    await this.writeAuthAudit({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      method: "POST",
+      path: "/api/v1/auth/staff",
+      action: "CREATE_STAFF_ACCOUNT",
+      entityId: String(created.id),
+      payload: { email: created.email, role: created.role },
+    })
+
+    return { ok: true, staff: created }
+  }
+
+  async updateStaffStatus(
+    targetId: number,
+    isActive: boolean,
+    actor: { userId: number; email: string; role: string },
+  ) {
+    const target = await this.prisma.staffUser.findUnique({ where: { id: targetId } })
+    if (!target) throw new NotFoundException("Staff account not found.")
+    if (target.role === StaffRole.SUPER_ADMIN) {
+      throw new ForbiddenException("SUPER_ADMIN accounts must be managed in the Super Admin Vault.")
+    }
+
+    const updated = await this.prisma.staffUser.update({
+      where: { id: targetId },
+      data: { isActive, ...(isActive ? {} : { tokenVersion: { increment: 1 } }) },
+      select: { id: true, email: true, name: true, role: true, isActive: true },
+    })
+    if (!isActive) {
+      await this.revokeAllUserRefreshTokens(targetId)
+    }
+
+    await this.writeAuthAudit({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      method: "PATCH",
+      path: `/api/v1/auth/staff/${targetId}/status`,
+      action: isActive ? "ACTIVATE_STAFF_ACCOUNT" : "DEACTIVATE_STAFF_ACCOUNT",
+      entityId: String(targetId),
+      payload: { email: updated.email, role: updated.role, isActive },
+    })
+
+    return { ok: true, staff: updated }
+  }
+
+  async resetStaffPassword(
+    targetId: number,
+    newPassword: string,
+    actor: { userId: number; email: string; role: string },
+  ) {
+    const target = await this.prisma.staffUser.findUnique({ where: { id: targetId } })
+    if (!target) throw new NotFoundException("Staff account not found.")
+    if (target.role === StaffRole.SUPER_ADMIN) {
+      throw new ForbiddenException("SUPER_ADMIN passwords cannot be reset from the Staff endpoint.")
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12)
+    await this.prisma.staffUser.update({
+      where: { id: targetId },
+      data: { passwordHash, tokenVersion: { increment: 1 } },
+    })
+    await this.revokeAllUserRefreshTokens(targetId)
+
+    await this.writeAuthAudit({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      method: "POST",
+      path: `/api/v1/auth/staff/${targetId}/reset-password`,
+      action: "RESET_STAFF_PASSWORD",
+      entityId: String(targetId),
+      payload: { email: target.email, role: target.role },
+    })
+
+    return { ok: true, message: `Password reset for ${target.email}.` }
+  }
+
+  // =========================================================================
+  // PLACE 2: Dedicated Super Admin Vault (Separate Endpoint + Password Check)
+  // =========================================================================
+  async listSuperAdmins() {
+    const superAdmins = await this.prisma.staffUser.findMany({
+      where: { role: StaffRole.SUPER_ADMIN },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        isActive: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: "asc" },
+    })
+    return { superAdmins }
+  }
+
+  async createSuperAdmin(
+    dto: CreateSuperAdminDto,
+    actor: { userId: number; email: string; role: string },
+  ) {
+    const caller = await this.prisma.staffUser.findUnique({ where: { id: actor.userId } })
+    if (!caller || caller.role !== StaffRole.SUPER_ADMIN || !caller.isActive) {
+      throw new ForbiddenException("Only an active SUPER_ADMIN can create a SUPER_ADMIN.")
+    }
+
+    const passwordOk = await bcrypt.compare(dto.currentPassword, caller.passwordHash)
+    if (!passwordOk) {
+      throw new UnauthorizedException("Your current Super Admin password is incorrect.")
+    }
+
+    const email = dto.email.trim().toLowerCase()
+    if (RETIRED_EMAILS.has(email)) {
+      throw new BadRequestException("This reserved email address is retired and cannot be used.")
+    }
+
+    const exists = await this.prisma.staffUser.findUnique({ where: { email } })
+    if (exists) {
+      throw new ConflictException("An account with this email already exists.")
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 12)
@@ -343,11 +713,77 @@ export class AuthService {
         email,
         passwordHash,
         name: dto.name.trim(),
-        role: dto.role || StaffRole.STAFF,
+        fullName: dto.name.trim(),
+        role: StaffRole.SUPER_ADMIN,
+        campusId: null,
       },
-      select: { id: true, email: true, name: true, role: true, createdAt: true },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        isActive: true,
+        createdAt: true,
+      },
     })
 
-    return { ok: true, staff: created }
+    await this.writeAuthAudit({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      method: "POST",
+      path: "/api/v1/auth/super-admins",
+      action: "CREATE_SUPER_ADMIN",
+      entityId: String(created.id),
+      payload: { email: created.email },
+    })
+
+    return { ok: true, superAdmin: created }
+  }
+
+  async updateSuperAdminStatus(
+    targetId: number,
+    isActive: boolean,
+    actor: { userId: number; email: string; role: string },
+  ) {
+    if (targetId === actor.userId && !isActive) {
+      throw new BadRequestException("You cannot deactivate your own SUPER_ADMIN account.")
+    }
+
+    const target = await this.prisma.staffUser.findUnique({ where: { id: targetId } })
+    if (!target || target.role !== StaffRole.SUPER_ADMIN) {
+      throw new NotFoundException("SUPER_ADMIN account not found.")
+    }
+
+    if (!isActive) {
+      const activeCount = await this.prisma.staffUser.count({
+        where: { role: StaffRole.SUPER_ADMIN, isActive: true },
+      })
+      if (activeCount <= 1) {
+        throw new BadRequestException("At least one active SUPER_ADMIN must remain.")
+      }
+    }
+
+    const updated = await this.prisma.staffUser.update({
+      where: { id: targetId },
+      data: { isActive, ...(isActive ? {} : { tokenVersion: { increment: 1 } }) },
+      select: { id: true, email: true, name: true, role: true, isActive: true },
+    })
+    if (!isActive) {
+      await this.revokeAllUserRefreshTokens(targetId)
+    }
+
+    await this.writeAuthAudit({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      method: "PATCH",
+      path: `/api/v1/auth/super-admins/${targetId}/status`,
+      action: isActive ? "ACTIVATE_SUPER_ADMIN" : "DEACTIVATE_SUPER_ADMIN",
+      entityId: String(targetId),
+      payload: { email: updated.email, isActive },
+    })
+
+    return { ok: true, superAdmin: updated }
   }
 }

@@ -5,13 +5,15 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Query,
   UseGuards,
 } from "@nestjs/common"
 import { StaffRole } from "@prisma/client"
+import { CurrentScope } from "../../common/decorators/current-scope.decorator"
 import { Roles } from "../../common/decorators/roles.decorator"
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../../common/guards/roles.guard"
-import { ScopeGuard } from "../../common/guards/scope.guard"
+import { ScopeGuard, type RequestScope } from "../../common/guards/scope.guard"
 import {
   BulkImportStudentsDto,
   CreateStudentDto,
@@ -26,18 +28,22 @@ export class StudentsController {
   constructor(private readonly studentsService: StudentsService) {}
 
   @Get()
-  findAll() {
-    return this.studentsService.findAll()
+  findAll(
+    @CurrentScope() scope?: RequestScope,
+    @Query("includeFrozen") includeFrozen?: string,
+  ) {
+    const include = includeFrozen !== "false"
+    return this.studentsService.findAll(scope, include)
   }
 
   @Post()
-  create(@Body() dto: CreateStudentDto) {
-    return this.studentsService.create(dto)
+  create(@Body() dto: CreateStudentDto, @CurrentScope() scope?: RequestScope) {
+    return this.studentsService.create(dto, scope)
   }
 
   @Post("bulk-import")
-  bulkImport(@Body() dto: BulkImportStudentsDto) {
-    return this.studentsService.bulkImport(dto)
+  bulkImport(@Body() dto: BulkImportStudentsDto, @CurrentScope() scope?: RequestScope) {
+    return this.studentsService.bulkImport(dto, scope)
   }
 
   @Post(":id/rotate-token")

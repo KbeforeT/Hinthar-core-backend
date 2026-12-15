@@ -24,6 +24,8 @@ import { PrismaModule } from "./prisma/prisma.module"
 import { AuthModule } from "./modules/auth/auth.module"
 import { StudentsModule } from "./modules/students/students.module"
 import { AttendanceModule } from "./modules/attendance/attendance.module"
+import { CommunicationsModule } from "./modules/communications/communications.module"
+import { ReportsModule } from "./reports/reports.module"
 
 @Module({
   imports: [
@@ -50,9 +52,10 @@ import { AttendanceModule } from "./modules/attendance/attendance.module"
     AuthModule,
     StudentsModule,
     AttendanceModule,
+    CommunicationsModule,
+    ReportsModule,
     // Future modules plug in cleanly right here:
     // EnrollmentsModule,
-    // FinanceModule,
     // WalletModule,
   ],
   controllers: [HealthController],

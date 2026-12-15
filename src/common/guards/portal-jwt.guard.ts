@@ -5,7 +5,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common"
 import { jwtVerify } from "jose"
-import { SERVER_BOOT_ID } from "../boot-id"
+import { PrismaService } from "../../prisma/prisma.service"
 import { getJwtSecret } from "../jwt-secret"
 
 export interface PortalUserPayload {
@@ -20,6 +20,8 @@ export interface PortalUserPayload {
 
 @Injectable()
 export class PortalJwtGuard implements CanActivate {
+  constructor(private readonly prisma: PrismaService) {}
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest()
     const authHeader: string | undefined = req.headers?.authorization
@@ -39,15 +41,52 @@ export class PortalJwtGuard implements CanActivate {
     try {
       const secret = getJwtSecret()
       const { payload } = await jwtVerify(token, secret)
-      if (payload.bootId !== SERVER_BOOT_ID) {
-        throw new UnauthorizedException("Server restarted. Please sign in again.")
-      }
       if (payload.aud !== "portal") {
         throw new UnauthorizedException("Portal audience token required.")
       }
+
+      const role = payload.portalRole
+      if (role === "STUDENT") {
+        const studentId = Number(payload.studentId)
+        const student = studentId
+          ? await this.prisma.student.findUnique({
+              where: { id: studentId },
+              select: { deletedAt: true, isFrozen: true },
+            })
+          : null
+        if (!student || student.deletedAt || student.isFrozen) {
+          throw new UnauthorizedException("Student portal account is inactive or frozen.")
+        }
+      } else if (role === "GUARDIAN") {
+        const parentId = typeof payload.parentId === "string" ? payload.parentId : ""
+        const parent = parentId
+          ? await this.prisma.parent.findUnique({
+              where: { id: parentId },
+              select: { deletedAt: true },
+            })
+          : null
+        if (!parent || parent.deletedAt) {
+          throw new UnauthorizedException("Guardian portal account is inactive.")
+        }
+      } else if (role === "TEACHER") {
+        const teacherId = typeof payload.teacherId === "string" ? payload.teacherId : ""
+        const teacher = teacherId
+          ? await this.prisma.teacher.findUnique({
+              where: { id: teacherId },
+              select: { deletedAt: true, status: true },
+            })
+          : null
+        if (!teacher || teacher.deletedAt || teacher.status === "ARCHIVED") {
+          throw new UnauthorizedException("Teacher portal account is inactive.")
+        }
+      } else {
+        throw new UnauthorizedException("Invalid portal role.")
+      }
+
       req.portalUser = payload as unknown as PortalUserPayload
       return true
-    } catch {
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err
       throw new UnauthorizedException("Invalid or expired portal token.")
     }
   }

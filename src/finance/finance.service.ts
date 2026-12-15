@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto"
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
 import { assertCampusAccess, resolveCreateCampusId, type RequestScope } from "../common/guards/scope.guard"
+import { toLocalDateString } from "../common/utils/date.util"
 import { PrismaService } from "../prisma/prisma.service"
 
 @Injectable()
@@ -92,8 +94,8 @@ export class FinanceService {
     const totalMmk = Math.round(Number(dto.totalMmk || 0))
     if (totalMmk <= 0) throw new BadRequestException("Invoice total (MMK) must be positive.")
 
-    const ym = new Date().toISOString().slice(0, 7).replace("-", "")
-    const suffix = Math.random().toString(36).substring(2, 6).toUpperCase()
+    const ym = toLocalDateString().slice(0, 7).replace("-", "")
+    const suffix = randomBytes(4).toString("hex").toUpperCase()
     const invoiceNo = `INV-${ym}-${suffix}`
     const effectiveCampusId = resolveCreateCampusId(scope, dto.campusId || student.campusId)
 
@@ -194,7 +196,7 @@ export class FinanceService {
     if (!dto.title?.trim()) throw new BadRequestException("Expense title is required.")
     const amountMmk = Math.round(Number(dto.amountMmk || 0))
     if (amountMmk <= 0) throw new BadRequestException("Expense amount (MMK) must be positive.")
-    const spentAt = dto.spentAt?.trim() || new Date().toISOString().slice(0, 10)
+    const spentAt = dto.spentAt?.trim() || toLocalDateString()
     const month = dto.month?.trim() || spentAt.slice(0, 7)
 
     return this.prisma.schoolExpense.create({
@@ -276,13 +278,21 @@ export class FinanceService {
     const end = new Date(start)
     end.setUTCMonth(end.getUTCMonth() + 1)
 
-    const [invoices, payments, expenses, payrollLocks] = await Promise.all([
+    const [invoices, allOpenInvoices, payments, expenses, payrollLocks] = await Promise.all([
+      this.prisma.studentInvoice.findMany({
+        where: {
+          deletedAt: null,
+          createdAt: { gte: start, lt: end },
+          ...(campusId ? { campusId } : {}),
+        },
+        select: { totalMmk: true, paidMmk: true, status: true },
+      }),
       this.prisma.studentInvoice.findMany({
         where: {
           deletedAt: null,
           ...(campusId ? { campusId } : {}),
         },
-        select: { totalMmk: true, paidMmk: true, status: true },
+        select: { totalMmk: true, paidMmk: true },
       }),
       this.prisma.invoicePayment.findMany({
         where: {
@@ -315,6 +325,10 @@ export class FinanceService {
       (s, i) => s + Math.max(0, i.totalMmk - i.paidMmk),
       0,
     )
+    const allTimeOutstandingMmk = allOpenInvoices.reduce(
+      (s, i) => s + Math.max(0, i.totalMmk - i.paidMmk),
+      0,
+    )
 
     return {
       month,
@@ -323,6 +337,7 @@ export class FinanceService {
       totalExpensesMmk,
       lockedPayrollMmk,
       outstandingMmk,
+      allTimeOutstandingMmk,
       netMmk: totalCollectedMmk - totalExpensesMmk - lockedPayrollMmk,
       payrollLocks,
     }

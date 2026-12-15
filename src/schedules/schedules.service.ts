@@ -1,43 +1,24 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common"
 import { PrismaService } from "../prisma/prisma.service"
+import {
+  buildPaginatedResponse,
+  parseOptionalPagination,
+  type PaginationQuery,
+} from "../common/pagination"
 import { CreateScheduleDto } from "./dto/create-schedule.dto"
-
-const SCHEDULE_INCLUDE = {
-  teacher: true,
-  course: true,
-  classGroup: {
-    include: {
-      level: true,
-      enrollments: {
-        where: { status: "ENROLLED" },
-        include: { student: true },
-      },
-    },
-  },
-} as const
-
-function todayIsoDate() {
-  return new Date().toISOString().slice(0, 10)
-}
-
-function dayBeforeIso(dateStr: string) {
-  const d = new Date(`${dateStr}T00:00:00Z`)
-  d.setUTCDate(d.getUTCDate() - 1)
-  return d.toISOString().slice(0, 10)
-}
-
-function isEffectiveOnDate(slot: { effectiveFrom?: string | null; effectiveTo?: string | null; isActive?: boolean }, dateStr: string) {
-  if (slot.effectiveFrom && slot.effectiveFrom > dateStr) return false
-  if (slot.effectiveTo && slot.effectiveTo < dateStr) return false
-  if (!slot.effectiveTo && slot.isActive === false) return false
-  return true
-}
+import { SchedulesSessionsService } from "./schedules-sessions.service"
+import { SchedulesVersioningService } from "./schedules-versioning.service"
+import { SCHEDULE_INCLUDE, dayBeforeIso, todayIsoDate } from "./schedules-shared"
 
 @Injectable()
 export class SchedulesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly sessions: SchedulesSessionsService,
+    private readonly versioning: SchedulesVersioningService,
+  ) {}
 
-  async findAll(dayOfWeek?: number, status = "ACTIVE") {
+  async findAll(dayOfWeek?: number, status = "ACTIVE", query: PaginationQuery = {}) {
     const normalized = (status || "ACTIVE").toUpperCase()
     const statusWhere =
       normalized === "PENDING"
@@ -48,14 +29,32 @@ export class SchedulesService {
             ? {}
             : { isActive: true, status: "ACTIVE" }
 
-    return this.prisma.classSchedule.findMany({
-      where: {
-        ...statusWhere,
-        ...(dayOfWeek ? { dayOfWeek } : { dayOfWeek: { gte: 1, lte: 7 } }),
-      },
-      include: SCHEDULE_INCLUDE,
-      orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-    })
+    const where = {
+      deletedAt: null,
+      ...statusWhere,
+      ...(dayOfWeek ? { dayOfWeek } : { dayOfWeek: { gte: 1, lte: 7 } }),
+    }
+
+    const pagination = parseOptionalPagination(query)
+    if (!pagination) {
+      return this.prisma.classSchedule.findMany({
+        where,
+        include: SCHEDULE_INCLUDE,
+        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+      })
+    }
+
+    const [items, total] = await Promise.all([
+      this.prisma.classSchedule.findMany({
+        where,
+        include: SCHEDULE_INCLUDE,
+        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+        skip: pagination.skip,
+        take: pagination.take,
+      }),
+      this.prisma.classSchedule.count({ where }),
+    ])
+    return buildPaginatedResponse(items, total, pagination)
   }
 
   async findByStudent(studentId: number) {
@@ -347,7 +346,6 @@ export class SchedulesService {
           room,
           subject: nextSubject ?? null,
           courseId: nextCourseId ?? null,
-          classSubjectId: slot.classSubjectId,
           effectiveFrom,
           effectiveTo: null,
           isActive: true,
@@ -405,99 +403,23 @@ export class SchedulesService {
     return updated
   }
 
-  async generateSessions(fromDate: string, toDate: string, classId?: string) {
-    if (!fromDate || !toDate || fromDate > toDate) {
-      throw new BadRequestException("Invalid date range.")
-    }
-
-    const slots = await this.prisma.classSchedule.findMany({
-      where: {
-        dayOfWeek: { gte: 1, lte: 7 },
-        ...(classId ? { classId } : {}),
-      },
-    })
-    if (!slots.length) return { generated: 0, existing: 0 }
-
-    const rows: {
-      scheduleId: string
-      date: string
-      startTime: string
-      endTime: string
-      teacherId: string | null
-      subject: string | null
-      courseId: string | null
-      room: string | null
-    }[] = []
-    const cursor = new Date(`${fromDate}T00:00:00Z`)
-    const end = new Date(`${toDate}T00:00:00Z`)
-
-    while (cursor <= end) {
-      const jsDay = cursor.getUTCDay()
-      const isoDay = jsDay === 0 ? 7 : jsDay
-      const dateStr = cursor.toISOString().slice(0, 10)
-
-      for (const s of slots) {
-        if (s.dayOfWeek === isoDay && isEffectiveOnDate(s, dateStr)) {
-          rows.push({
-            scheduleId: s.id,
-            date: dateStr,
-            startTime: s.startTime,
-            endTime: s.endTime,
-            teacherId: s.teacherId,
-            subject: s.subject ?? null,
-            courseId: s.courseId ?? null,
-            room: s.room ?? null,
-          })
-        }
-      }
-      cursor.setUTCDate(cursor.getUTCDate() + 1)
-    }
-
-    if (!rows.length) return { generated: 0, existing: 0 }
-
-    const res = await this.prisma.scheduleSession.createMany({
-      data: rows,
-      skipDuplicates: true,
-    })
-    return { generated: res.count, existing: rows.length - res.count }
+  generateSessions(fromDate: string, toDate: string, classId?: string) {
+    return this.sessions.generateSessions(fromDate, toDate, classId)
   }
 
-  async findSessions(scheduleId: string) {
-    return this.prisma.scheduleSession.findMany({
-      where: { scheduleId },
-      include: { teacher: true, actualTeacher: true },
-      orderBy: { date: "asc" },
-    })
+  findSessions(scheduleId: string) {
+    return this.sessions.findSessions(scheduleId)
   }
 
-  async updateSession(
+  updateSession(
     sessionId: string,
-    body: { actualTeacherId?: string | null; teacherId?: string | null; status?: string; startTime?: string; endTime?: string }
+    body: { status?: string; notes?: string; room?: string; startTime?: string; endTime?: string; teacherId?: string | null },
   ) {
-    const session = await this.prisma.scheduleSession.findUnique({ where: { id: sessionId } })
-    if (!session) throw new NotFoundException("Session not found")
-
-    const effectiveRegular = body.teacherId !== undefined ? (body.teacherId || null) : session.teacherId
-    let actualTeacherId = body.actualTeacherId !== undefined ? (body.actualTeacherId || null) : session.actualTeacherId
-    if (actualTeacherId && actualTeacherId === effectiveRegular) {
-      actualTeacherId = null
-    }
-
-    return this.prisma.scheduleSession.update({
-      where: { id: sessionId },
-      data: {
-        ...(body.teacherId !== undefined ? { teacherId: effectiveRegular } : {}),
-        ...(body.actualTeacherId !== undefined || body.teacherId !== undefined ? { actualTeacherId } : {}),
-        ...(body.status !== undefined ? { status: body.status } : {}),
-        ...(body.startTime !== undefined ? { startTime: body.startTime } : {}),
-        ...(body.endTime !== undefined ? { endTime: body.endTime } : {}),
-      },
-      include: { teacher: true, actualTeacher: true },
-    })
+    return this.sessions.updateSession(sessionId, body)
   }
 
-  async removeSession(sessionId: string) {
-    return this.prisma.scheduleSession.delete({ where: { id: sessionId } })
+  removeSession(sessionId: string) {
+    return this.sessions.removeSession(sessionId)
   }
 
   async remove(id: string, effectiveFrom?: string) {
@@ -520,13 +442,14 @@ export class SchedulesService {
     })
 
     if (pastOrMarkedCount > 0) {
-      await this.prisma.scheduleSession.deleteMany({
+      await this.prisma.scheduleSession.updateMany({
         where: {
           scheduleId: id,
           date: { gte: cutoff },
           studentSessionAttendances: { none: {} },
           teacherSessionAttendance: { is: null },
         },
+        data: { deletedAt: new Date(), status: "CANCELLED" },
       })
       await this.prisma.classSchedule.update({
         where: { id },
@@ -539,7 +462,14 @@ export class SchedulesService {
       return { archived: true, id }
     }
 
-    return this.prisma.classSchedule.delete({ where: { id } })
+    return this.prisma.classSchedule.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(),
+        isActive: false,
+        status: "ARCHIVED",
+      },
+    })
   }
 
   async batchSync(body: {
@@ -588,69 +518,18 @@ export class SchedulesService {
     return { createdCount, updatedCount, deletedCount, schedules }
   }
 
-  async stageCreate(
+  stageCreate(
     dto: CreateScheduleDto & {
       levelId?: string
       subject?: string
       courseId?: string
       effectiveFrom?: string
-    }
+    },
   ) {
-    if (dto.startTime >= dto.endTime) {
-      throw new BadRequestException("End time must be after start time.")
-    }
-    const effectiveFrom =
-      dto.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(dto.effectiveFrom)
-        ? dto.effectiveFrom
-        : todayIsoDate()
-
-    const className = dto.className.trim()
-    const teacherName = dto.teacherName.trim()
-    const room = dto.room.trim()
-
-    let classGroup = await this.prisma.classGroup.findFirst({
-      where: {
-        OR: [
-          { title: { equals: className, mode: "insensitive" } },
-          { classCode: { equals: className, mode: "insensitive" } },
-        ],
-      },
-    })
-    if (!classGroup) {
-      classGroup = await this.prisma.classGroup.create({
-        data: {
-          classCode: `CLS-${Date.now().toString(36).toUpperCase()}`,
-          title: className,
-          room,
-          levelId: dto.levelId || null,
-        },
-      })
-    }
-
-    const teacher = await this.resolveOrCreateTeacher(teacherName)
-    const course = await this.resolveCourse(dto.courseId, dto.subject)
-
-    return this.prisma.classSchedule.create({
-      data: {
-        classId: classGroup.id,
-        teacherId: teacher?.id ?? null,
-        dayOfWeek: dto.dayOfWeek,
-        startTime: dto.startTime,
-        endTime: dto.endTime,
-        room,
-        subject: dto.subject?.trim() || course?.title || null,
-        courseId: course?.id ?? null,
-        effectiveFrom,
-        effectiveTo: null,
-        isActive: false,
-        status: "PENDING",
-        actionType: "CREATE",
-      },
-      include: SCHEDULE_INCLUDE,
-    })
+    return this.versioning.stageCreate(dto)
   }
 
-  async stageUpdate(
+  stageUpdate(
     id: string,
     body: {
       teacherId?: string | null
@@ -662,162 +541,24 @@ export class SchedulesService {
       subject?: string
       courseId?: string | null
       effectiveFrom?: string
-    }
+    },
   ) {
-    const slot = await this.prisma.classSchedule.findUnique({ where: { id } })
-    if (!slot) throw new NotFoundException("Schedule not found")
-
-    const effectiveFrom =
-      body.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)
-        ? body.effectiveFrom
-        : todayIsoDate()
-
-    const dayOfWeek = body.dayOfWeek !== undefined ? Number(body.dayOfWeek) : slot.dayOfWeek
-    const startTime = body.startTime ?? slot.startTime
-    const endTime = body.endTime ?? slot.endTime
-    if (startTime >= endTime) throw new BadRequestException("End time must be after start time.")
-
-    let teacherId = body.teacherId !== undefined ? body.teacherId || null : slot.teacherId
-    if (body.teacherId === undefined && body.teacherName !== undefined) {
-      const t = await this.resolveOrCreateTeacher(body.teacherName)
-      teacherId = t?.id ?? null
-    }
-    const room = body.room !== undefined ? body.room.trim() : slot.room
-    const nextSubject = body.subject !== undefined ? body.subject.trim() : slot.subject
-    const course = await this.resolveCourse(
-      body.courseId !== undefined ? body.courseId : slot.courseId,
-      nextSubject
-    )
-
-    // Replace any previous pending draft for this same slot
-    await this.prisma.classSchedule.deleteMany({
-      where: { replacesId: id, status: "PENDING" },
-    })
-
-    return this.prisma.classSchedule.create({
-      data: {
-        classId: slot.classId,
-        teacherId,
-        dayOfWeek,
-        startTime,
-        endTime,
-        room,
-        subject: nextSubject ?? null,
-        courseId: course?.id ?? slot.courseId ?? null,
-        classSubjectId: slot.classSubjectId,
-        effectiveFrom,
-        effectiveTo: null,
-        isActive: false,
-        status: "PENDING",
-        replacesId: id,
-        actionType: "UPDATE",
-      },
-      include: SCHEDULE_INCLUDE,
-    })
+    return this.versioning.stageUpdate(id, body)
   }
 
-  async stageDelete(id: string, effectiveFrom?: string) {
-    const slot = await this.prisma.classSchedule.findUnique({ where: { id } })
-    if (!slot) throw new NotFoundException("Schedule not found")
-
-    const cutoff =
-      effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) ? effectiveFrom : todayIsoDate()
-
-    await this.prisma.classSchedule.deleteMany({
-      where: { replacesId: id, status: "PENDING" },
-    })
-
-    return this.prisma.classSchedule.create({
-      data: {
-        classId: slot.classId,
-        teacherId: slot.teacherId,
-        dayOfWeek: slot.dayOfWeek,
-        startTime: slot.startTime,
-        endTime: slot.endTime,
-        room: slot.room,
-        subject: slot.subject,
-        courseId: slot.courseId,
-        classSubjectId: slot.classSubjectId,
-        effectiveFrom: cutoff,
-        effectiveTo: null,
-        isActive: false,
-        status: "PENDING",
-        replacesId: id,
-        actionType: "DELETE",
-      },
-      include: SCHEDULE_INCLUDE,
-    })
+  stageDelete(id: string, effectiveFrom?: string) {
+    return this.versioning.stageDelete(id, effectiveFrom)
   }
 
-  async confirmPending(id: string, actorEmail?: string) {
-    const pending = await this.prisma.classSchedule.findUnique({ where: { id } })
-    if (!pending || pending.status !== "PENDING") {
-      throw new NotFoundException("Pending schedule not found")
-    }
-
-    const cutoff = pending.effectiveFrom || todayIsoDate()
-    const prevDay = dayBeforeIso(cutoff)
-    const now = new Date()
-
-    return this.prisma.$transaction(async (tx) => {
-      if (pending.replacesId) {
-        await tx.scheduleSession.deleteMany({
-          where: {
-            scheduleId: pending.replacesId,
-            date: { gte: cutoff },
-            studentSessionAttendances: { none: {} },
-            teacherSessionAttendance: { is: null },
-          },
-        })
-        await tx.classSchedule.update({
-          where: { id: pending.replacesId },
-          data: {
-            effectiveTo: prevDay,
-            isActive: false,
-            status: "ARCHIVED",
-          },
-        })
-      }
-
-      if (pending.actionType === "DELETE") {
-        await tx.classSchedule.delete({ where: { id: pending.id } })
-        return { confirmed: true, actionType: "DELETE", archivedId: pending.replacesId }
-      }
-
-      const activated = await tx.classSchedule.update({
-        where: { id: pending.id },
-        data: {
-          status: "ACTIVE",
-          isActive: true,
-          confirmedBy: actorEmail || "ADMIN",
-          confirmedAt: now,
-        },
-        include: SCHEDULE_INCLUDE,
-      })
-      return { confirmed: true, actionType: pending.actionType, schedule: activated }
-    })
+  confirmPending(id: string, actorEmail?: string) {
+    return this.versioning.confirmPending(id, actorEmail)
   }
 
-  async discardPending(id: string) {
-    const pending = await this.prisma.classSchedule.findUnique({ where: { id } })
-    if (!pending || pending.status !== "PENDING") {
-      throw new NotFoundException("Pending schedule not found")
-    }
-    return this.prisma.classSchedule.delete({ where: { id } })
+  discardPending(id: string) {
+    return this.versioning.discardPending(id)
   }
 
-  async restoreArchived(id: string) {
-    const archived = await this.prisma.classSchedule.findUnique({ where: { id } })
-    if (!archived) throw new NotFoundException("Schedule not found")
-
-    return this.prisma.classSchedule.update({
-      where: { id },
-      data: {
-        status: "ACTIVE",
-        isActive: true,
-        effectiveTo: null,
-      },
-      include: SCHEDULE_INCLUDE,
-    })
+  restoreArchived(id: string) {
+    return this.versioning.restoreArchived(id)
   }
 }

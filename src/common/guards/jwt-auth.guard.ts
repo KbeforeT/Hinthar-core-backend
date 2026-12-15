@@ -6,7 +6,6 @@ import {
 } from "@nestjs/common"
 import { jwtVerify } from "jose"
 import { PrismaService } from "../../prisma/prisma.service"
-import { SERVER_BOOT_ID } from "../boot-id"
 import { getJwtSecret } from "../jwt-secret"
 
 export interface JwtUserPayload {
@@ -14,6 +13,7 @@ export interface JwtUserPayload {
   email: string
   role: string
   campusId?: string | null
+  tokenVersion?: number
   aud?: string
 }
 
@@ -40,23 +40,27 @@ export class JwtAuthGuard implements CanActivate {
     try {
       const secret = getJwtSecret()
       const { payload } = await jwtVerify(token, secret)
-      if (payload.bootId !== SERVER_BOOT_ID) {
-        throw new UnauthorizedException("Server restarted. Please sign in again.")
-      }
-      if (payload.aud === "portal") {
-        throw new UnauthorizedException("External portal tokens cannot access internal endpoints.")
+      if (payload.aud !== "internal") {
+        throw new UnauthorizedException("Internal staff audience token required.")
       }
 
       const userId = Number(payload.userId)
       const staff = userId
         ? await this.prisma.staffUser.findUnique({
             where: { id: userId },
-            select: { isActive: true, role: true, campusId: true },
+            select: { isActive: true, role: true, campusId: true, tokenVersion: true },
           })
         : null
 
       if (!staff || !staff.isActive) {
         throw new UnauthorizedException("Account is inactive or has been revoked.")
+      }
+
+      if (
+        typeof payload.tokenVersion !== "number" ||
+        payload.tokenVersion !== staff.tokenVersion
+      ) {
+        throw new UnauthorizedException("Session has been revoked. Please sign in again.")
       }
 
       req.user = {
@@ -65,7 +69,8 @@ export class JwtAuthGuard implements CanActivate {
         campusId: staff.campusId,
       }
       return true
-    } catch {
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err
       throw new UnauthorizedException("Invalid or expired authentication token.")
     }
   }

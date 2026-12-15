@@ -8,6 +8,7 @@ export class CoursesService {
 
   async findAll() {
     const courses = await this.prisma.course.findMany({
+      where: { deletedAt: null },
       include: {
         level: true,
         majors: true,
@@ -82,6 +83,9 @@ export class CoursesService {
   }
 
   remove(id: string) {
-    return this.prisma.course.delete({ where: { id } })
+    return this.prisma.course.update({
+      where: { id },
+      data: { deletedAt: new Date(), status: "ARCHIVED" },
+    })
   }
 }

@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import { schoolDate } from "../common/utils/date.util"
 import { assertCampusAccess, resolveCreateCampusId, type RequestScope } from "../common/guards/scope.guard"
 import { PrismaService } from "../prisma/prisma.service"
 
@@ -101,7 +102,7 @@ export class GradingService {
         levelId: dto.levelId?.trim() || null,
         classId: dto.classId?.trim() || null,
         courseId: dto.courseId?.trim() || null,
-        examDate: dto.examDate?.trim() || new Date().toISOString().slice(0, 10),
+        examDate: dto.examDate?.trim() || schoolDate(),
         maxMarks,
       },
       include: {

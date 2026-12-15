@@ -12,6 +12,16 @@ import { CardCoversService, UpsertCardCoverDto } from "./card-covers.service"
 export class CardCoversController {
   constructor(private readonly cardCoversService: CardCoversService) {}
 
+  @Roles(
+    StaffRole.ADMIN,
+    StaffRole.STUDENT_SERVICE_ADMIN,
+    StaffRole.ACADEMIC_ADMIN,
+    StaffRole.FINANCE_ADMIN,
+    StaffRole.RECEPTION,
+    StaffRole.GATE_KIOSK,
+    StaffRole.TEACHER,
+    StaffRole.STAFF,
+  )
   @Get()
   findAll() {
     return this.cardCoversService.findAll()

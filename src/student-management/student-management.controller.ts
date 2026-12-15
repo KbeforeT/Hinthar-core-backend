@@ -1,4 +1,4 @@
-﻿import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, UseGuards } from "@nestjs/common"
+﻿import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from "@nestjs/common"
 import { ApiTags } from "@nestjs/swagger"
 import { StaffRole } from "@prisma/client"
 import { Roles } from "../common/decorators/roles.decorator"
@@ -17,8 +17,12 @@ export class StudentManagementController {
 
   @Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.FINANCE_ADMIN)
   @Get()
-  findAll() {
-    return this.service.findAll()
+  findAll(
+    @Query("page") page?: string,
+    @Query("limit") limit?: string,
+    @Query("q") q?: string,
+  ) {
+    return this.service.findAll({ page, limit, q })
   }
 
   @Roles(StaffRole.ADMIN, StaffRole.STUDENT_SERVICE_ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.FINANCE_ADMIN)

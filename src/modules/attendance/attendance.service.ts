@@ -9,7 +9,7 @@ import {
   OnModuleInit,
 } from "@nestjs/common"
 import { PrismaService } from "../../prisma/prisma.service"
-import { toLocalDateString } from "../../common/utils/date.util"
+import { getSchoolTimeParts, toLocalDateString } from "../../common/utils/date.util"
 import {
   ArchiveDailyDto,
   BulkDeleteCheckInsDto,
@@ -39,12 +39,9 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async runAutoArchiveCheck() {
-    const now = new Date()
-    const hour = now.getHours()
-    const minute = now.getMinutes()
+    const { date: today, hour, minute } = getSchoolTimeParts(new Date())
     if (hour < 16 || (hour === 16 && minute < 30)) return
 
-    const today = toLocalDateString(now)
     if (this.lastAutoArchivedDate === today) return
 
     try {
@@ -118,7 +115,7 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
       where: { studentId_date: { studentId: student.id, date: today } },
     })
 
-    if (alreadyCheckedIn) {
+    if (alreadyCheckedIn && !alreadyCheckedIn.deletedAt) {
       throw new ConflictException(`${student.name} is already checked in today.`)
     }
 
@@ -178,35 +175,80 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
 
     const student = await this.prisma.student.findUnique({
       where: { id: dto.studentId },
+      include: { campus: true },
     })
-    if (!student) {
+    if (!student || student.deletedAt) {
       throw new NotFoundException("Student not found.")
     }
     if (student.isFrozen && checkInType !== "medical_leave") {
       throw new ForbiddenException("Cannot check in a frozen student account.")
     }
 
-    try {
-      const record = await this.prisma.checkIn.create({
-        data: {
-          studentId: dto.studentId,
-          date,
-          checkInType,
-        },
-        include: { student: true },
-      })
+    const existing = await this.prisma.checkIn.findUnique({
+      where: { studentId_date: { studentId: dto.studentId, date } },
+    })
+    if (existing && !existing.deletedAt) {
+      throw new ConflictException("Student already has an attendance record for this date.")
+    }
 
-      // Automatically clean up pending queue entry if present
-      await this.prisma.pendingScan.deleteMany({
+    const now = new Date()
+    const record = await this.prisma.$transaction(async (tx) => {
+      const saved = existing
+        ? await tx.checkIn.update({
+            where: { id: existing.id },
+            data: {
+              checkInType,
+              campusId: student.campusId,
+              timestamp: now,
+              deletedAt: null,
+            },
+            include: { student: true },
+          })
+        : await tx.checkIn.create({
+            data: {
+              studentId: dto.studentId,
+              date,
+              checkInType,
+              campusId: student.campusId,
+              timestamp: now,
+            },
+            include: { student: true },
+          })
+
+      await tx.pendingScan.deleteMany({
         where: { studentId: dto.studentId },
       })
 
-      return record
-    } catch {
-      throw new ConflictException(
-        "Student already has an attendance record for this date."
-      )
-    }
+      if (student.parentId && checkInType !== "medical_leave") {
+        const campusLabel = student.campus?.name || "Shwe Padauk"
+        const timeLabel = now.toLocaleTimeString("en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: "Asia/Yangon",
+        })
+        await tx.notification.create({
+          data: {
+            type: "GATE_ARRIVAL",
+            title: "Student Arrived at Campus",
+            body: `${student.name} arrived at ${campusLabel} Campus at ${timeLabel}.`,
+            parentId: student.parentId,
+            studentId: student.id,
+            dataJson: JSON.stringify({
+              studentId: student.id,
+              studentName: student.name,
+              uniqueCode: student.uniqueCode,
+              campus: campusLabel,
+              date,
+              timestamp: now.toISOString(),
+            }),
+          },
+        })
+      }
+
+      return saved
+    })
+
+    return record
   }
 
   async getDailyRoll(dateParam?: string) {
@@ -214,11 +256,12 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
 
     const [students, checkIns] = await Promise.all([
       this.prisma.student.findMany({
+        where: { deletedAt: null },
         omit: { qrCodeData: true },
         orderBy: { uniqueCode: "asc" },
       }),
       this.prisma.checkIn.findMany({
-        where: { date },
+        where: { date, deletedAt: null },
         include: { student: { omit: { qrCodeData: true } } },
         orderBy: { timestamp: "desc" },
       }),
@@ -240,13 +283,17 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
   }
 
   async deleteCheckIn(id: number) {
-    await this.prisma.checkIn.deleteMany({ where: { id } })
+    await this.prisma.checkIn.updateMany({
+      where: { id, deletedAt: null },
+      data: { deletedAt: new Date() },
+    })
     return { success: true }
   }
 
   async bulkDeleteCheckIns(dto: BulkDeleteCheckInsDto) {
-    const deleted = await this.prisma.checkIn.deleteMany({
-      where: { id: { in: dto.ids } },
+    const deleted = await this.prisma.checkIn.updateMany({
+      where: { id: { in: dto.ids }, deletedAt: null },
+      data: { deletedAt: new Date() },
     })
     return { deletedCount: deleted.count }
   }

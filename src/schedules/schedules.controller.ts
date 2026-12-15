@@ -23,8 +23,19 @@ export class SchedulesController {
   @Get()
   @ApiQuery({ name: "dayOfWeek", required: false, type: Number })
   @ApiQuery({ name: "status", required: false, type: String })
-  findAll(@Query("dayOfWeek") dayOfWeek?: string, @Query("status") status?: string) {
-    return this.schedulesService.findAll(dayOfWeek ? Number(dayOfWeek) : undefined, status)
+  @ApiQuery({ name: "page", required: false, type: Number })
+  @ApiQuery({ name: "limit", required: false, type: Number })
+  findAll(
+    @Query("dayOfWeek") dayOfWeek?: string,
+    @Query("status") status?: string,
+    @Query("page") page?: string,
+    @Query("limit") limit?: string,
+  ) {
+    return this.schedulesService.findAll(
+      dayOfWeek ? Number(dayOfWeek) : undefined,
+      status,
+      { page, limit },
+    )
   }
 
   @Get("meta")

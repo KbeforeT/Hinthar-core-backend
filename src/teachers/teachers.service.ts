@@ -1,18 +1,29 @@
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common"
+import {
+  assertCampusAccess,
+  resolveCreateCampusId,
+  resolveScopedCampusId,
+  type RequestScope,
+} from "../common/guards/scope.guard"
 import { PrismaService } from "../prisma/prisma.service"
-import { CreateTeacherDto } from "./dto/create-teacher.dto"
+import { CreateTeacherDto, UpdateTeacherDto } from "./dto/create-teacher.dto"
 
 @Injectable()
 export class TeachersService {
   constructor(private readonly prisma: PrismaService) {}
 
-  findAll() {
+  findAll(scope?: RequestScope, requestedCampusId?: string) {
+    const campusId = resolveScopedCampusId(scope, requestedCampusId)
     return this.prisma.teacher.findMany({
+      where: {
+        deletedAt: null,
+        ...(campusId ? { campusId } : {}),
+      },
       orderBy: { fullName: "asc" },
     })
   }
 
-  async create(dto: CreateTeacherDto) {
+  async create(dto: CreateTeacherDto, scope?: RequestScope) {
     const teacherCode =
       dto.teacherCode?.trim().toUpperCase() ||
       "TCH-" + Math.random().toString(36).substring(2, 6).toUpperCase()
@@ -22,6 +33,7 @@ export class TeachersService {
       throw new ConflictException(`Teacher code ${teacherCode} already exists.`)
     }
 
+    const campusId = resolveCreateCampusId(scope, dto.campusId)
     const fullName = dto.fullName.trim()
     return this.prisma.teacher.create({
       data: {
@@ -33,27 +45,26 @@ export class TeachersService {
         specialty: dto.specialty?.trim() || null,
         hourlyRate: dto.hourlyRate ?? null,
         status: dto.status?.trim() || "ACTIVE",
+        campusId,
       },
     })
   }
 
   async update(
     id: string,
-    body: {
-      teacherCode?: string
-      fullName?: string
-      name?: string
-      phone?: string | null
-      email?: string | null
-      specialty?: string | null
-      hourlyRate?: number | null
-      status?: string
-    },
+    body: UpdateTeacherDto,
+    scope?: RequestScope,
   ) {
     const existing = await this.prisma.teacher.findUnique({ where: { id } })
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       throw new NotFoundException(`Teacher ${id} not found.`)
     }
+    assertCampusAccess(scope, existing.campusId)
+
+    const nextCampusId =
+      body.campusId !== undefined
+        ? resolveCreateCampusId(scope, body.campusId)
+        : undefined
 
     const nextCode = body.teacherCode?.trim().toUpperCase()
     if (nextCode && nextCode !== existing.teacherCode) {
@@ -82,15 +93,20 @@ export class TeachersService {
             }
           : {}),
         ...(body.status !== undefined ? { status: body.status?.trim() || existing.status } : {}),
+        ...(nextCampusId !== undefined ? { campusId: nextCampusId } : {}),
       },
     })
   }
 
-  async remove(id: string) {
+  async remove(id: string, scope?: RequestScope) {
     const existing = await this.prisma.teacher.findUnique({ where: { id } })
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       throw new NotFoundException(`Teacher ${id} not found.`)
     }
-    return this.prisma.teacher.delete({ where: { id } })
+    assertCampusAccess(scope, existing.campusId)
+    return this.prisma.teacher.update({
+      where: { id },
+      data: { deletedAt: new Date(), status: "ARCHIVED" },
+    })
   }
 }

@@ -1,37 +1,82 @@
-# Progress Tracker (Backend)
+# Progress Tracker
 
-Last synchronized: 2026-12-12
+Last updated: 2026-12-14
 
-See [current-state.md](./current-state.md) for verified runtime state and [vision-road.md](./vision-road.md) for the backward roadmap.
+## Completed Work
 
-## Completed
+- [x] **Core Backend & Shwe Padauk Dataset Baseline**: NestJS 11 + Prisma 6 + PostgreSQL (`162` students, `37` courses, `23` classes, `41` teachers, `285` schedules, `1,903` sessions, `9,140` attendance rows), on-demand QR generation, schedule versioning, and combined-cohort teacher deduplication.
+- [x] **Phase A1 — Account Governance & Auth Hardening (2026-12-14)**:
+  - Permanently deleted `admin@hinthar.edu.mm` from PostgreSQL, `seed.ts`, and `smoke-test.mjs`.
+  - Added `StaffRole.SUPER_ADMIN`, promoted `kthu00415@gmail.com` to `SUPER_ADMIN`, and assigned `CMP-SP` (`Shwe Padauk`) to operational staff accounts.
+  - Built two strictly separated `SUPER_ADMIN`-only account flows: `/staff-accounts` (`POST /auth/staff`) and `/super-admins` (`POST /auth/super-admins` with current-password re-verification + `AuditLog`).
+  - Removed `role || "admin"` privilege fallback and `window.fetch` monkey-patching (`apiFetch` + declarative `role-menu-registry.ts`).
+- [x] **Phase A2 & A3 — Zero Data Loss, `Course` Unification & Mobile Push Schema (2026-12-14)**:
+  - Applied migration `20261213181931_superadmin_zero_loss_course_unification` (`onDelete: Restrict` + `deletedAt` soft-deletes across historical tables).
+  - Retired unused `Subject` and `ClassSubject` (`0` rows) in favor of `Course` (`37` rows) + `StudentSubjectEnrollment`.
+  - Added `Notification` and `DevicePushToken` (`ANDROID | IOS | WEB` / `EXPO | FCM | APNS`) and wired `GATE_ARRIVAL` parent notifications into Reception `POST /attendance/commit`.
+  - Removed external `/portal` page and `/api/portal` proxy from `apps/internal-admin`.
+- [x] **Phase B — BuilderPros Monorepo Split (2026-12-14)**:
+  - Restructured into root `AGENTS.md`, unified `context/`, `docs/superadmin-accounts-sub01/`, `packages/hinthar-sdk/` (with zero-framework import-boundary test), `apps/core-backend/`, `apps/internal-admin/`, target `apps/external-mobile/`, and root `deploy/docker-compose.yml`.
 
-- **Core Platform & Academics (2026-11-30 – 2026-12-01)**:
-  - Implemented NestJS 11 + Prisma 6 + PostgreSQL backend on port `8000` (`/api/v1`, Swagger `/api/docs`).
-  - Implemented `auth`, `students`, `attendance` (`PendingScan`, `CheckIn`, `DailyArchive`), `levels`, `majors`, `courses`, `classes`, `parents`, `teachers`, `schedules` (history-safe schedule versioning), `student-management` (Major + custom `courseIds` assignment, `meta`), and `academics` (Academic Years/Terms, `0 / 0.5 / 1` scoring, mixed-major rosters, combined-cohort teacher deduplication, cover/substitute sessions, teacher hours/pay, student reports).
-  - Imported real Shwe Padauk dataset via `prisma/seed-real.ts` (`162` students, `41` teachers, `20` cohorts, `281` schedules, `6,590` attendance rows).
-- **P0 Option 1 (2026-12-04)**: Guarded all remaining controllers with `JwtAuthGuard` + `RolesGuard`, initialized Prisma SQL baseline migration (`20261204000000_init`), added `SERVER_BOOT_ID` session invalidation, `CardCoversModule`, `EventsModule` (`@Sse("events/stream")`), and role-scoped accounts in `prisma/seed.ts`.
-- **P1 Option 2 (2026-12-05)**: Omitted `qrCodeData` from bulk list endpoints (`/student-management`, `/students`, `/attendance/roll`) while keeping `checkInToken`; added on-demand `GET /student-management/:id/qr`.
-- **P2 Option 2 (2026-12-05)**: Added `scripts/smoke-test.mjs` (`npm run test:smoke`) verifying `401` auth, `403`/`200` RBAC, and P1 QR payloads against `dist/main.js`.
-- **Levels Update & Student Meta Connections (2026-12-10)**: Added `PATCH /levels/:id` (`UpdateLevelDto`, `LevelsService.update`), included `academicYear: true` on `classes` plus `_count` on `levels` in `StudentManagementService.getMeta()`, guarded `LevelsService.onModuleInit()` so it only seeds when `AcademicLevel` is empty, and removed the 4 unused duplicate levels (`LVL-K`, `LVL-L`, `LVL-O`, `LVL-A`).
-- **Student Profile Fields (2026-12-10)**: Added `dateOfBirth`, `enrollmentDate`, `guardianContact`, and `examCandidateNumber` to `Student` in `prisma/schema.prisma`, synced via `prisma db push`, and wired them in `CreateStudentDto` and `StudentManagementService` (`create` / `update`).
-- **Student AcademicYear FK Dual-Write (2026-12-10)**: Added `academicYearId` + `academicYearRef` relation on `Student`, dual-wrote `academicYearId`/`academicYear` in `StudentManagementService`, synced `Student.academicYear` on `AcademicsService.updateYear()`, and backfilled existing student rows.
-- **Level Scoping on Majors & Subjects (2026-12-10)**: Added optional `levelId` + `level` relation on `Major` and `Course` (`schema.prisma`, synced via `prisma db push`), updated `MajorsService`, `CoursesService`, DTOs, and `StudentManagementService.getMeta()`.
-- **Resilient Teacher Batch Attendance (2026-12-10)**: Updated `AcademicsService.markTeachersBatch()` to skip missing/stale `ScheduleSession` IDs (`skippedMissingIds`) instead of failing the entire batch with `404 Session not found`.
-- **Campus Table, Student Freeze, & Guide Attendance (2026-12-12)**: Added `Campus` model + `campusId` FKs (`ClassGroup`, `Student`, `ClassSchedule`, `CheckIn`, `Guide`, `GuideAttendance`) with 4 backfilled campuses (`Shwe Padauk`, `Shwe Hinthar`, `Ywama`, `Online`), `CampusesModule` (`/campuses`), `GuidesModule` (`/guides`, `/guides/attendance/list`, `/guides/attendance`), `isFrozen` student exclusion in `AcademicsService.getCohortStudents()`, and `parentId` + `campusId` support in `StudentManagementService`.
-- **Phase 1 Zero-Data-Loss & Campus Isolation (2026-12-12)**: Added `DeliveryMode` (`IN_PERSON | ONLINE`) and cleaned up `"Online"` from `Campus`, added `AuditLog` + global `AuditInterceptor` + `GET /audit-logs`, `ScopeGuard` + `@CurrentScope()` + `StaffUser.campusId` JWT claim, `AcademicYear.isClosed`, `deletedAt` soft deletes across `Campus`/`Parent`/`Guide`/`GuideAttendance`/`Student`, automated 4:30 PM `DailyArchive` check in `AttendanceService`, and `scripts/backup-db.ps1` (`npm run db:backup`).
-- **Phase 2 Multi-Year `StudentEnrollment` & Promotion (2026-12-12)**: Added `StudentEnrollment` model (`studentId`, `academicYearId`, `campusId`, `levelId`, `classId`, `majorId`, `status`) and backfilled all `162` existing students, dual-wrote `StudentEnrollment` on student create/update/freeze, added `POST /student-management/promote` transactional promotion, added `POST /academics/years/:id/close` + `reopen` (`ADMIN`), and guarded closed-year term mutations.
-- **Phase 3 Finance & Grading Modules (2026-12-12)**: Added `FeeStructure`, `StudentInvoice`, append-only `InvoicePayment`, `SchoolExpense`, `PayrollLock`, `GradeSystem`, `GradeRule`, `Exam`, and `ExamMark` in `schema.prisma`, implemented `FinanceModule` (`/finance`) and `GradingModule` (`/grading`) with automatic `GradeRule` resolution, and registered both in `AppModule`.
-- **Phase 4 Google OAuth & External Portal API (2026-12-12)**: Added `aud: "internal"` vs `aud: "portal"` JWT separation (`JwtAuthGuard` blocks portal tokens; `PortalJwtGuard` requires `aud: "portal"`), `POST /auth/google` (verifies Google ID tokens for internal staff or `STUDENT`/`GUARDIAN`/`TEACHER` portal users), and `PortalModule` (`/portal/me`, `/portal/student/overview`, `/portal/guardian/wards`, `/portal/teacher/overview`).
-- **Google Sign-In Hardening (2026-12-12)**: Replaced the `oauth2.googleapis.com/tokeninfo` round trip in `AuthService.googleLogin` with local JWKS verification (`jose` `createRemoteJWKSet` + `jwtVerify`, checking signature, issuer, audience, expiry and `email_verified`), made a missing `GOOGLE_CLIENT_ID` fail closed, documented the variable in `.env.example`, and updated `scripts/smoke-test.mjs` to spawn the server with `OTP_ENABLED=false` so the RBAC/QR suite still runs now that password login returns an OTP challenge.
-- **Campus Record on Teachers + Deploy-Ready Migrations (2026-12-12)**: Added nullable `Teacher.campusId` -> `Campus` (`onDelete: SetNull`) plus the `Campus.teachers` back-relation, so every teacher can record the campus they belong to (classes and students already carried `campusId`). Removed the stale `20261204000000_init` row from `_prisma_migrations` instead of resetting the seeded database, generated `20261212035929_teacher_campus`, and re-proved a fresh `migrate deploy` produces the schema with an empty diff.
+- [x] **Gate A Code-Level Security Fixes (2026-12-14)**:
+  - Saved [`../docs/security-review.md`](../docs/security-review.md) and linked it from `current-state.md`.
+  - Hardened `apps/core-backend/prisma/seed.ts` (unique random password per newly created operational account; no shared `SUPER_ADMIN` hash) and cleaned `apps/core-backend/.env.example`.
+  - Added break-glass CLI `apps/core-backend/scripts/reset-staff-password.ts` (`npm run staff:reset-password -w hinthar-core-backend`).
+  - Upgraded QR token entropy from `randomBytes(4)` to `randomBytes(16)` in `students.service.ts`, removed `api.qrserver.com` fallback in `apps/internal-admin/src/app/page.tsx`, and cleared PII `localStorage` stores on logout in `AuthProvider.tsx`.
+  - Added 8-test guard unit suite `apps/core-backend/scripts/test-guards.mjs` (`npm run test:guards`).
+- [x] **Initial GitHub Monorepo Push & Root CI Workflow (2026-12-14)**:
+  - Pushed unified monorepo to private remote `KbeforeT/hinthar-education-superapp`.
+  - Added root [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) covering `sdk-and-backend` (`test:sdk`, `typecheck`, `build:backend`, `test:guards`, `prisma migrate deploy` + `migrate diff`) and `internal-admin` (`typecheck:admin`, `lint`, `build:admin`). Verified green on GitHub Actions.
+- [x] **Hardening, Decomposition & Timezone Pass (2026-12-14)**:
+  - **Git index recovery (P0)**: Restored wiped git index via `git reset` in both repos (`134` backend / `123` frontend tracked files; awaiting manual review & commit).
+  - **Auth & revocation**: Applied migration `20261214142655_add_staff_token_version`, replaced `SERVER_BOOT_ID` with DB-backed `StaffUser.tokenVersion`, enforced `aud === "internal"` and explicit `UnauthorizedException` rethrows in `JwtAuthGuard`, added live DB verification in `PortalJwtGuard`, and rotated frontend `JWT_SECRET` so it differs from backend.
+  - **Multi-campus & DTO validation**: Applied `ScopeGuard` to `TeachersController`/`TeachersService` (plus `UpdateTeacherDto` replacing `Record<string, any>`) and `ParentsController`/`ParentsService`, and blocked updating soft-deleted teachers.
+  - **Timezone & validation**: Unified `Asia/Yangon` helpers (`schoolDate`, `schoolMonth`, `getSchoolTimeParts`) across backend & frontend, replaced UTC "today/month" call sites, pinned `Environment=TZ=Asia/Yangon` in both systemd templates (with updated two-repo paths), and added `@Matches(/^\d{4}-\d{2}-\d{2}$/)` to `CommitCheckInDto.date` and `ArchiveDailyDto.date`.
+  - **Finance & hygiene**: Switched invoice numbers to `crypto.randomBytes(4)` + Yangon year-month, scoped `getMonthlySummary.outstandingMmk` to the requested month (+ added `allTimeOutstandingMmk`), gated Swagger startup log to `!isProd`, removed stale comment in `app.module.ts`, and made `backend-fetch.ts` `502` message port-agnostic.
+  - **Modularity**: Split 3,014-line `academics.service.ts` into a thin facade + 5 sub-services + `academics-shared.ts`; extracted `types.ts`, 2 modals, 8 table components, and 8 drawer form components from `academic-setup/page.tsx` (`3,598 → 1,942` lines).
+  - **Tests & docs**: Expanded `test:guards` to **12 / 12** and `test:domain` to **17 / 17** (adding `tokenVersion`, missing `aud`, frozen student portal, cross-campus `teachers`/`parents`, and fixed-instant `Asia/Yangon` boundary tests); synced `AGENTS.md` and `context/` files to the two-repo reality.
 
-## Active Work & Blockers
+## Active Blockers / Pending External Input
 
-- Automated 4:30 PM daily archiving (Phase 1), multi-year enrollment history (Phase 2), Class Attendance QR scan endpoint (Phase 3), Finance module (Phase 4 — pending requirements), and automated `pg_dump` backups (Phase 5) are not yet implemented.
+- **Finance Requirements Pending (Fees/Invoices/Expenses Only)**: `/payroll` is confirmed fine by the product owner; remaining Finance modules (billing cycle, scholarships/installments, Reception vs remote KPay flow, Parent invoice visibility) are marked with a preview-only banner on `/finance` pending Hinthar Finance department sign-off.
+- **Brevo SMTP & Google OAuth Production Setup**: `SMTP_USER` / `SMTP_PASS` and authorized Google OAuth JavaScript origins remain unconfigured for live external testing.
+
+## Identified Feature & Engineering Backlog (Do Not Forget)
+
+Captured from the `shvrku/Hinthar-SMS` comparison and product review (2026-12-14). All items below are **planned / not yet implemented**:
+
+- [x] **Git, GitHub & CI Pipeline**: Initial commit pushed to private repo `KbeforeT/hinthar-education-superapp`, root `.github/workflows/ci.yml` passing green on GitHub Actions.
+- [x] **Event Announcements & Direct Student Notices (2026-12-14)**:
+  - Added Prisma migration `20261214054658_communications_announcements_student_notices` (`Announcement` + `StudentNotice` with `deletedAt` soft-deletes) and shared `@hinthar/sdk` contracts (`packages/hinthar-sdk/src/contracts/communications.ts`).
+  - Built NestJS `CommunicationsModule` (`/api/v1/communications/*`) restricted to `STUDENT_SERVICE_ADMIN` / `ADMIN` / `SUPER_ADMIN` (`TEACHER` denied `403`); publishing announcements and sending student notices transactionally write `Notification` rows in PostgreSQL (direct notices always notify **both Student & linked Parent**).
+  - Built Next.js `/communications` workspace (`Notices & Events` in sidebar, type-to-search student picker), BFF proxy routes (`/api/communications/*`), and `StudentNoticePanel` inside `/students/[id]`.
+- [x] **Phase 1 Quality & Hardening Pass (2026-12-14)**:
+  - Declared `"@hinthar/sdk": "*"` in `apps/internal-admin/package.json` and `transpilePackages: ["@hinthar/sdk"]` + `Content-Security-Policy` (CSP) header in `apps/internal-admin/next.config.ts`.
+  - Upgraded `apps/internal-admin/src/middleware.ts` to enforce session-cookie gating on protected pages (redirects unauthenticated requests to `/login`).
+  - Created shared BFF helper `apps/internal-admin/src/lib/backend-fetch.ts` (`proxyToBackend` / `backendFetch`) and migrated **18 BFF routes** (`communications/*`, `schedules/*`, `students/[id]/freeze`, `students/[id]/regenerate-qr`, `courses`, `levels`, `campuses`, `guides`, `majors`, `parents`, `card-covers`).
+  - Verified live Swagger OpenAPI docs at `/api/docs` (non-prod only) and tagged `communications`.
+  - Added backward-compatible optional pagination + `q` search (`apps/core-backend/src/common/pagination.ts`) on `student-management`, `communications`, and `schedules`.
+  - Added 11-test domain unit suite `apps/core-backend/scripts/test-domain.mjs` (`npm run test:domain` — pagination, communications Student+Parent notifications, soft-delete, `TEACHER` `403`, `generateSessions`, frozen check-in block, `GATE_ARRIVAL` parent notification, and direct password login without OTP) and wired it into `.github/workflows/ci.yml`.
+- [~] **Remaining BFF Routes & Per-Module Tests**: Continue migrating the remaining legacy BFF routes to `proxyToBackend()` and expand `test-domain.mjs` as modules are touched. *(Docker deployment deferred by product decision in favor of cloud hosting or Linux `systemd`.)*
+- [~] **Per-Module Automated Tests**: `test-domain.mjs` now has **11** unit tests (and both `test:guards` and `test:domain` now rebuild `dist/` automatically before running so they never test stale code); expand to payroll deduplication and real HTTP integration tests in CI next.
+- [~] **Global API Pagination & Filtering (`EX-06`)**: Added backward-compatible optional `?page=&limit=&q=` on `student-management` and `communications`; extend to `attendance` and `sessions` as needed.
+- [x] **OpenAPI / Swagger Docs (`@nestjs/swagger`)**: Verified live at `/api/docs` (dev only) and tagged `communications`.
+- [x] **QR Token Lifecycle Controls**: Cleaned up `/api/students/[id]/regenerate-qr` via `proxyToBackend` (`PATCH /student-management/:id/regenerate-qr` already wired in `/students/[id]`).
+- [ ] **Backend Analytics & Trend Endpoints**: Move dashboard KPI calculations (30-day deltas, 12-month enrollment trends, per-student/teacher summaries) into cached backend endpoints instead of frontend list aggregation.
+- [x] **Role-Scoped Dashboard Summary & Snapshot-Stamped PDF Reports (2026-12-15)**: Added `ReportsModule` (`src/reports/simple-pdf.util.ts`, `reports.service.ts`, `reports.controller.ts`, `reports.module.ts`), frontend BFF proxy (`src/app/api/reports/[...path]/route.ts`), `DashboardSummaryStrip` on `/`, and `StudentYearlyReportPanel` on `/students/[id]`. No HR module. Verified via `test:guards` (12/12), `test:domain` (23/23), frontend `typecheck`, `build`, and targeted ESLint.
+- [x] **API Health, Request ID, Lint Fix & `academics-teachers.service.ts` Split (2026-12-15)**: Upgraded `HealthController` (`/live`, `/ready`, `/health` alias), added `GET /api/health` in frontend, added `requestIdMiddleware` (`X-Request-Id`), fixed `ActiveSessionsCard.tsx` ESLint error (`0` lint errors repo-wide), and split `academics-teachers.service.ts` (`1,116` lines) into `academics-teacher-attendance.service.ts` (`516`) + `academics-teacher-sessions.service.ts` (`617`) + facade (`88`). Verified via `test:guards` (12/12), `test:domain` (25/25), frontend `typecheck`, full `lint`, and `build` (66/66 routes).
+- [x] **Next.js `proxy.ts` Migration & `schedules.service.ts` Split (2026-12-15)**: Migrated `src/middleware.ts` → `src/proxy.ts` (clearing Next.js 16 deprecation warning), trimmed 2 frontend lint warnings (19 → 17, 0 errors), and split `schedules.service.ts` (`855` lines) into `schedules-shared.ts`, `schedules-sessions.service.ts`, `schedules-versioning.service.ts`, and core CRUD/facade `schedules.service.ts`. Verified via `test:guards` (12/12), `test:domain` (25/25), frontend `typecheck`, full `lint`, and `build` (66/66 routes).
+- [ ] **Ad-Hoc / Extra Classes**: Support one-off make-up or extra class sessions outside recurring weekly `ClassSchedule` slots.
+- [ ] **Remaining Gate A/B Ops Items** (see [`../docs/security-review.md`](../docs/security-review.md)): Split local `API_JWT_SECRET` vs `WEB_JWT_SECRET`, middleware-level session check + CSP, automated Certbot `--webroot` renewal + encrypted DB backups + restore drill, and monitoring/alerting.
 
 ## Next Steps
 
-- Follow [vision-road.md](./vision-road.md) starting with **Phase 1** (automated 4:30 PM `DailyArchive` job).
-- **Security Hardening, Email OTP & Deployment Layer (2026-12-12)**: Removed all fallback JWT secrets (`src/common/jwt-secret.ts`, fails fast if `JWT_SECRET` < 32 chars), added `helmet`, `@nestjs/throttler` (login 5/min), `enableShutdownHooks()`, `GET /api/v1/health`, Swagger disabled in production, API bound to `127.0.0.1` in production, Google login fails closed without `GOOGLE_CLIENT_ID`, password minimum 10. Added email OTP after password login (`LoginOtp`, `POST /auth/verify-otp`, `POST /auth/resend-otp`, `MailerService`/SMTP, `OTP_ENABLED`). Replaced the broken `20261204000000_init` migration with a full `20261212000000_baseline` (old one archived in `prisma/migrations_archive/`), verified on a fresh database (`migrate deploy` + zero schema diff). Added `Dockerfile`, `.github/workflows/ci.yml`, and `../deploy/` (compose, nginx, systemd, backup script). **Existing databases** must run `npx prisma migrate resolve --applied 20261212000000_baseline`.
-- **Phases 1�3 Hardening (2026-12-12)**: Enforced fail-closed `ScopeGuard` across 9 campus-scoped controllers (and Finance/Grading services), replaced all 16 `@Body() any` endpoints with `class-validator` DTOs, made `RolesGuard` deny-by-default and locked down `EventsController`, added `isActive` DB check in `JwtAuthGuard`, hardened `StudentEnrollment`/`StudentInvoice`/`InvoicePayment`/`GuideAttendance` to `onDelete: Restrict` and `hourlyRate` to `Int` (`20261212112500_schema_hardening_restrict_int`), and moved `deploy/` into `Hinthar-core-backend/deploy/`.
+1. **Scaffold `apps/external-mobile` (Expo React Native TypeScript App)**:
+   - Implement `SecureStore` `aud: "portal"` login, `DevicePushToken` registration (`Expo` / `FCM` / `APNs`), and live push dispatch for `GATE_ARRIVAL` notifications.
+2. **Build Role Mini-Apps in `apps/external-mobile`**:
+   - **Parent (`GUARDIAN`)**: Live Gate QR arrival push alerts + daily arrival calendar, child profile, timetable, marks, and events.
+   - **Student**: QR ID card, assigned `Course` attendance %, confirmed O-Level Exam Timetable, marks, and `ONLINE`-only exam answer-photo upload (Cloudflare R2).
+   - **Teacher**: Timetable, hours/attendance summary, assigned `Course` roster, text assignments, and mark entry.
+   - **Internal Staff Exam Tools (`apps/internal-admin`)**: O-Level Exam Timetable `DRAFT → CONFIRMED` publisher and IAL `PearsonExamEntry` registration screen.
+3. **Incremental Tech-Debt Remediation**:
+   - Split `academics.service.ts` (`EX-04`) and `TeacherCohortWorkspace.tsx` (`FX-01`) into BuilderPros feature slices when next touched, and migrate `String` calendar dates (`EX-01`).

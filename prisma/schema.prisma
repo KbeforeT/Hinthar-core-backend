@@ -8,6 +8,7 @@ datasource db {
 }
 
 enum StaffRole {
+  SUPER_ADMIN
   ADMIN
   STUDENT_SERVICE_ADMIN
   ACADEMIC_ADMIN
@@ -27,9 +28,23 @@ model StaffUser {
   role         StaffRole @default(ADMIN)
   campusId     String?
   campus       Campus?   @relation(fields: [campusId], references: [id], onDelete: SetNull)
-  isActive     Boolean   @default(true)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  isActive      Boolean        @default(true)
+  tokenVersion  Int            @default(1)
+  refreshTokens RefreshToken[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+}
+
+model RefreshToken {
+  id          String    @id @default(cuid())
+  staffUserId Int
+  staffUser   StaffUser @relation(fields: [staffUserId], references: [id], onDelete: Restrict)
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([staffUserId])
 }
 
 model AcademicLevel {
@@ -46,25 +61,28 @@ model AcademicLevel {
   gradeSystems       GradeSystem[]
   exams              Exam[]
   feeStructures      FeeStructure[]
+  announcements      Announcement[]
   createdAt          DateTime     @default(now())
 }
 
 model Course {
-  id               String          @id @default(cuid())
-  courseCode       String          @unique
-  title            String
-  description      String?
-  status           String          @default("ACTIVE")
-  levelId          String?
-  level            AcademicLevel?  @relation(fields: [levelId], references: [id], onDelete: SetNull)
-  majors           Major[]         @relation("MajorCourses")
-  students         Student[]       @relation("PrimaryCourse")
-  enrolledStudents Student[]       @relation("StudentCourses")
-  classes          ClassGroup[]    @relation("PrimaryClassCourse")
-  linkedClasses    ClassGroup[]    @relation("ClassCourses")
-  schedules        ClassSchedule[] @relation("ScheduleCourse")
-  exams            Exam[]
-  createdAt        DateTime        @default(now())
+  id                 String                     @id @default(cuid())
+  courseCode         String                     @unique
+  title              String
+  description        String?
+  status             String                     @default("ACTIVE")
+  levelId            String?
+  level              AcademicLevel?             @relation(fields: [levelId], references: [id], onDelete: SetNull)
+  majors             Major[]                    @relation("MajorCourses")
+  students           Student[]                  @relation("PrimaryCourse")
+  enrolledStudents   Student[]                  @relation("StudentCourses")
+  classes            ClassGroup[]               @relation("PrimaryClassCourse")
+  linkedClasses      ClassGroup[]               @relation("ClassCourses")
+  schedules          ClassSchedule[]            @relation("ScheduleCourse")
+  exams              Exam[]
+  subjectEnrollments StudentSubjectEnrollment[]
+  deletedAt          DateTime?
+  createdAt          DateTime                   @default(now())
 }
 
 model Major {
@@ -101,12 +119,15 @@ model Campus {
   guideAttendances GuideAttendance[]
   staffUsers         StaffUser[]
   studentEnrollments StudentEnrollment[]
+  subjectEnrollments StudentSubjectEnrollment[]
   teachers           Teacher[]
   feeStructures      FeeStructure[]
   invoices           StudentInvoice[]
   expenses           SchoolExpense[]
   payrollLocks       PayrollLock[]
   exams              Exam[]
+  announcements      Announcement[]
+  studentNotices     StudentNotice[]
   deletedAt          DateTime?
   createdAt        DateTime          @default(now())
 }
@@ -130,9 +151,10 @@ model ClassGroup {
   createdAt      DateTime          @default(now())
   academicYear   AcademicYear?     @relation(fields: [academicYearId], references: [id])
   academicYearId String?
-  classSubjects      ClassSubject[]
   studentEnrollments StudentEnrollment[]
+  subjectEnrollments StudentSubjectEnrollment[]
   exams              Exam[]
+  announcements      Announcement[]
   deletedAt          DateTime?
 }
 
@@ -174,19 +196,25 @@ model Student {
   deletedAt                 DateTime?
   studentSessionAttendances StudentSessionAttendance[]
   studentEnrollments        StudentEnrollment[]
+  subjectEnrollments        StudentSubjectEnrollment[]
   invoices                  StudentInvoice[]
   examMarks                 ExamMark[]
+  notifications             Notification[]
+  pushTokens                DevicePushToken[]
+  studentNotices            StudentNotice[]
 }
 
 model Parent {
-  id         String    @id @default(cuid())
-  parentCode String    @unique
-  name       String
-  phone      String?
-  email      String?   @unique
-  students   Student[]
-  deletedAt  DateTime?
-  createdAt  DateTime  @default(now())
+  id            String            @id @default(cuid())
+  parentCode    String            @unique
+  name          String
+  phone         String?
+  email         String?           @unique
+  students      Student[]
+  notifications Notification[]
+  pushTokens    DevicePushToken[]
+  deletedAt     DateTime?
+  createdAt     DateTime          @default(now())
 }
 
 model ClassEnrollment {
@@ -195,8 +223,9 @@ model ClassEnrollment {
   classId    String
   status     String     @default("ENROLLED")
   enrolledAt DateTime   @default(now())
-  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  classGroup ClassGroup @relation(fields: [classId], references: [id], onDelete: Cascade)
+  deletedAt  DateTime?
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  classGroup ClassGroup @relation(fields: [classId], references: [id], onDelete: Restrict)
 
   @@unique([studentId, classId])
 }
@@ -243,9 +272,11 @@ model Teacher {
   scheduledSessions         ScheduleSession[]          @relation("ScheduledTeacher")
   actualSessions            ScheduleSession[]          @relation("ActualTeacher")
   attendances               TeacherAttendance[]
+  deletedAt                 DateTime?
   createdAt                 DateTime                   @default(now())
-  classSubjects             ClassSubject[]
   teacherSessionAttendances TeacherSessionAttendance[]
+  notifications             Notification[]
+  pushTokens                DevicePushToken[]
   campus                    Campus?                    @relation(fields: [campusId], references: [id], onDelete: SetNull)
 }
 
@@ -267,12 +298,11 @@ model ClassSchedule {
   actionType     String            @default("CREATE")
   confirmedBy    String?
   confirmedAt    DateTime?
-  classGroup     ClassGroup        @relation(fields: [classId], references: [id], onDelete: Cascade)
+  deletedAt      DateTime?
+  classGroup     ClassGroup        @relation(fields: [classId], references: [id], onDelete: Restrict)
   teacher        Teacher?          @relation(fields: [teacherId], references: [id], onDelete: SetNull)
   sessions       ScheduleSession[]
   createdAt      DateTime          @default(now())
-  classSubject   ClassSubject?     @relation(fields: [classSubjectId], references: [id])
-  classSubjectId String?
   courseId       String?
   course         Course?           @relation("ScheduleCourse", fields: [courseId], references: [id], onDelete: SetNull)
   campusId       String?
@@ -291,7 +321,7 @@ model ScheduleSession {
   subject                   String?
   courseId                  String?
   room                      String?
-  schedule                  ClassSchedule              @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  schedule                  ClassSchedule              @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
   teacher                   Teacher?                   @relation("ScheduledTeacher", fields: [teacherId], references: [id], onDelete: SetNull)
   actualTeacher             Teacher?                   @relation("ActualTeacher", fields: [actualTeacherId], references: [id], onDelete: SetNull)
   createdAt                 DateTime                   @default(now())
@@ -303,27 +333,28 @@ model ScheduleSession {
 }
 
 model TeacherAttendance {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   teacherId String
   date      String
-  status    String   @default("PRESENT")
+  status    String    @default("PRESENT")
   note      String?
-  teacher   Teacher  @relation(fields: [teacherId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+  deletedAt DateTime?
+  teacher   Teacher   @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  createdAt DateTime  @default(now())
 
   @@unique([teacherId, date])
 }
 
 model CheckIn {
-  id          Int      @id @default(autoincrement())
+  id          Int       @id @default(autoincrement())
   studentId   Int
   date        String
-  checkInType String   @default("qr")
+  checkInType String    @default("qr")
   campusId    String?
-  campus      Campus?  @relation(fields: [campusId], references: [id], onDelete: SetNull)
+  campus      Campus?   @relation(fields: [campusId], references: [id], onDelete: SetNull)
   timestamp   DateTime  @default(now())
   deletedAt   DateTime?
-  student     Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student     Student   @relation(fields: [studentId], references: [id], onDelete: Restrict)
 
   @@unique([studentId, date])
 }
@@ -394,11 +425,12 @@ model AcademicYear {
   classes     ClassGroup[]
   students           Student[]
   studentEnrollments StudentEnrollment[]
+  subjectEnrollments StudentSubjectEnrollment[]
   gradeSystems       GradeSystem[]
   exams              Exam[]
   feeStructures      FeeStructure[]
   invoices           StudentInvoice[]
-  createdAt          DateTime     @default(now())
+  createdAt          DateTime                   @default(now())
 }
 
 model Term {
@@ -407,33 +439,35 @@ model Term {
   name           String
   startDate      String
   endDate        String
-  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  deletedAt      DateTime?
+  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
 
   @@unique([academicYearId, name])
 }
 
-model Subject {
-  id        String         @id @default(cuid())
-  code      String         @unique
-  name      String
-  board     String?
-  status    String         @default("ACTIVE")
-  classes   ClassSubject[]
-  createdAt DateTime       @default(now())
-}
+model StudentSubjectEnrollment {
+  id             String       @id @default(cuid())
+  studentId      Int
+  courseId       String
+  classId        String?
+  academicYearId String
+  campusId       String?
+  effectiveFrom  DateTime     @db.Date
+  effectiveTo    DateTime?    @db.Date
+  status         String       @default("ACTIVE")
+  changedBy      String?
+  reason         String?
+  deletedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  student        Student      @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  course         Course       @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  classGroup     ClassGroup?  @relation(fields: [classId], references: [id], onDelete: SetNull)
+  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  campus         Campus?      @relation(fields: [campusId], references: [id], onDelete: SetNull)
 
-model ClassSubject {
-  id           String          @id @default(cuid())
-  classId      String
-  subjectId    String
-  teacherId    String?
-  hoursPerWeek Float?
-  classGroup   ClassGroup      @relation(fields: [classId], references: [id], onDelete: Cascade)
-  subject      Subject         @relation(fields: [subjectId], references: [id], onDelete: Cascade)
-  teacher      Teacher?        @relation(fields: [teacherId], references: [id], onDelete: SetNull)
-  schedules    ClassSchedule[]
-
-  @@unique([classId, subjectId])
+  @@index([studentId, courseId, effectiveFrom])
+  @@index([academicYearId, classId])
 }
 
 model ImportBatch {
@@ -457,10 +491,11 @@ model StudentSessionAttendance {
   note          String?
   markedBy      String?
   markedAt      DateTime        @default(now())
+  deletedAt     DateTime?
   importBatchId String?
   sourceRow     Int?
-  session       ScheduleSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  student       Student         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  session       ScheduleSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  student       Student         @relation(fields: [studentId], references: [id], onDelete: Restrict)
   importBatch   ImportBatch?    @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
 
   @@unique([sessionId, studentId])
@@ -477,10 +512,11 @@ model TeacherSessionAttendance {
   source        String          @default("MANUAL")
   note          String?
   markedAt      DateTime        @default(now())
+  deletedAt     DateTime?
   importBatchId String?
   sourceRow     Int?
-  session       ScheduleSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  teacher       Teacher         @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  session       ScheduleSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  teacher       Teacher         @relation(fields: [teacherId], references: [id], onDelete: Restrict)
   importBatch   ImportBatch?    @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
 }
 
@@ -646,8 +682,8 @@ model ExamMark {
   remark        String?
   enteredBy     String?
   updatedAt     DateTime @updatedAt
-  exam          Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
-  student       Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  exam          Exam     @relation(fields: [examId], references: [id], onDelete: Restrict)
+  student       Student  @relation(fields: [studentId], references: [id], onDelete: Restrict)
 
   @@unique([examId, studentId])
 }
@@ -662,4 +698,146 @@ model LoginOtp {
   createdAt   DateTime  @default(now())
 
   @@index([staffUserId, createdAt])
+}
+
+enum PushPlatform {
+  ANDROID
+  IOS
+  WEB
+}
+
+enum PushProvider {
+  EXPO
+  FCM
+  APNS
+  WEBPUSH
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  type      String
+  title     String
+  body      String
+  dataJson  String?
+  studentId Int?
+  parentId  String?
+  teacherId String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  student   Student?  @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  parent    Parent?   @relation(fields: [parentId], references: [id], onDelete: Restrict)
+  teacher   Teacher?  @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+
+  @@index([parentId, createdAt])
+  @@index([studentId, createdAt])
+  @@index([teacherId, createdAt])
+}
+
+model DevicePushToken {
+  id         String       @id @default(cuid())
+  token      String       @unique
+  platform   PushPlatform
+  provider   PushProvider @default(EXPO)
+  deviceName String?
+  studentId  Int?
+  parentId   String?
+  teacherId  String?
+  isActive   Boolean      @default(true)
+  updatedAt  DateTime     @updatedAt
+  createdAt  DateTime     @default(now())
+  student    Student?     @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  parent     Parent?      @relation(fields: [parentId], references: [id], onDelete: Restrict)
+  teacher    Teacher?     @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+
+  @@index([parentId, isActive])
+  @@index([studentId, isActive])
+  @@index([teacherId, isActive])
+}
+
+enum AnnouncementCategory {
+  EVENT
+  EXAM
+  HOLIDAY
+  GENERAL
+}
+
+enum AnnouncementAudience {
+  ALL_CAMPUS
+  LEVEL
+  CLASS
+}
+
+enum AnnouncementStatus {
+  DRAFT
+  PUBLISHED
+}
+
+enum StudentNoticeCategory {
+  ATTENDANCE_WARNING
+  BEHAVIOR
+  ACADEMIC
+  GENERAL
+}
+
+enum NoticeSeverity {
+  INFO
+  WARNING
+  URGENT
+}
+
+enum StudentNoticeStatus {
+  SENT
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model Announcement {
+  id            String               @id @default(cuid())
+  title         String
+  body          String
+  category      AnnouncementCategory @default(GENERAL)
+  audienceType  AnnouncementAudience @default(ALL_CAMPUS)
+  campusId      String?
+  levelId       String?
+  classId       String?
+  targetRoles   String[]             @default(["STUDENT", "PARENT"])
+  eventDate     String?
+  status        AnnouncementStatus   @default(DRAFT)
+  publishedAt   DateTime?
+  createdById   Int?
+  createdByName String?
+  deletedAt     DateTime?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  campus        Campus?              @relation(fields: [campusId], references: [id], onDelete: SetNull)
+  level         AcademicLevel?       @relation(fields: [levelId], references: [id], onDelete: SetNull)
+  classGroup    ClassGroup?          @relation(fields: [classId], references: [id], onDelete: SetNull)
+
+  @@index([campusId, status, createdAt])
+  @@index([deletedAt, status, createdAt])
+}
+
+model StudentNotice {
+  id             String                @id @default(cuid())
+  studentId      Int
+  campusId       String?
+  category       StudentNoticeCategory @default(GENERAL)
+  severity       NoticeSeverity        @default(WARNING)
+  title          String
+  message        String
+  notifiedParent Boolean               @default(true)
+  status         StudentNoticeStatus   @default(SENT)
+  resolvedNote   String?
+  resolvedAt     DateTime?
+  createdById    Int?
+  createdByName  String?
+  deletedAt      DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  student        Student               @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  campus         Campus?               @relation(fields: [campusId], references: [id], onDelete: SetNull)
+
+  @@index([studentId, createdAt])
+  @@index([campusId, status, createdAt])
+  @@index([deletedAt, status, createdAt])
 }

@@ -1,41 +1,60 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, UseGuards } from "@nestjs/common"
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UseGuards } from "@nestjs/common"
 import { ApiTags } from "@nestjs/swagger"
 import { StaffRole } from "@prisma/client"
+import { CurrentScope } from "../common/decorators/current-scope.decorator"
 import { Roles } from "../common/decorators/roles.decorator"
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../common/guards/roles.guard"
-import { CreateTeacherDto } from "./dto/create-teacher.dto"
+import { type RequestScope, ScopeGuard } from "../common/guards/scope.guard"
+import { CreateTeacherDto, UpdateTeacherDto } from "./dto/create-teacher.dto"
 import { TeachersService } from "./teachers.service"
 
 @ApiTags("teachers")
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, ScopeGuard)
 @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
 @Controller("teachers")
 export class TeachersController {
   constructor(private readonly teachersService: TeachersService) {}
 
   @Get()
-  findAll() {
-    return this.teachersService.findAll()
+  findAll(
+    @CurrentScope() scope?: RequestScope,
+    @Query("campusId") campusId?: string,
+  ) {
+    return this.teachersService.findAll(scope, campusId)
   }
 
   @Post()
-  create(@Body() dto: CreateTeacherDto) {
-    return this.teachersService.create(dto)
+  create(
+    @Body() dto: CreateTeacherDto,
+    @CurrentScope() scope?: RequestScope,
+  ) {
+    return this.teachersService.create(dto, scope)
   }
 
   @Patch(":id")
-  update(@Param("id") id: string, @Body() body: Record<string, any>) {
-    return this.teachersService.update(id, body)
+  update(
+    @Param("id") id: string,
+    @Body() body: UpdateTeacherDto,
+    @CurrentScope() scope?: RequestScope,
+  ) {
+    return this.teachersService.update(id, body, scope)
   }
 
   @Put(":id")
-  replace(@Param("id") id: string, @Body() body: Record<string, any>) {
-    return this.teachersService.update(id, body)
+  replace(
+    @Param("id") id: string,
+    @Body() body: UpdateTeacherDto,
+    @CurrentScope() scope?: RequestScope,
+  ) {
+    return this.teachersService.update(id, body, scope)
   }
 
   @Delete(":id")
-  remove(@Param("id") id: string) {
-    return this.teachersService.remove(id)
+  remove(
+    @Param("id") id: string,
+    @CurrentScope() scope?: RequestScope,
+  ) {
+    return this.teachersService.remove(id, scope)
   }
 }

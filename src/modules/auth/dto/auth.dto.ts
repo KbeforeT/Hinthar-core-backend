@@ -1,4 +1,4 @@
-import { IsEmail, IsEnum, IsOptional, IsString, Matches, MinLength } from "class-validator"
+import { IsBoolean, IsEmail, IsEnum, IsOptional, IsString, Matches, MinLength } from "class-validator"
 import { StaffRole } from "@prisma/client"
 
 export class LoginDto {
@@ -29,11 +29,40 @@ export class CreateStaffDto {
   password!: string
 
   @IsString()
+  @MinLength(2)
   name!: string
 
   @IsOptional()
   @IsEnum(StaffRole)
   role?: StaffRole
+}
+
+export class CreateSuperAdminDto {
+  @IsEmail()
+  email!: string
+
+  @IsString()
+  @MinLength(10)
+  password!: string
+
+  @IsString()
+  @MinLength(2)
+  name!: string
+
+  @IsString()
+  @MinLength(1)
+  currentPassword!: string
+}
+
+export class UpdateAccountStatusDto {
+  @IsBoolean()
+  isActive!: boolean
+}
+
+export class ResetStaffPasswordDto {
+  @IsString()
+  @MinLength(10)
+  newPassword!: string
 }
 
 export class VerifyOtpDto {
@@ -50,4 +79,16 @@ export class ResendOtpDto {
   @IsString()
   @MinLength(10)
   challengeId!: string
+}
+
+export class RefreshTokenDto {
+  @IsString()
+  @MinLength(32)
+  refreshToken!: string
+}
+
+export class LogoutDto {
+  @IsOptional()
+  @IsString()
+  refreshToken?: string
 }

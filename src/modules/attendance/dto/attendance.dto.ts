@@ -5,6 +5,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
 } from "class-validator"
 import { Type } from "class-transformer"
 
@@ -29,6 +30,7 @@ export class CommitCheckInDto {
 
   @IsOptional()
   @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "date must be in YYYY-MM-DD format" })
   date?: string
 }
 
@@ -43,5 +45,6 @@ export class BulkDeleteCheckInsDto {
 export class ArchiveDailyDto {
   @IsOptional()
   @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "date must be in YYYY-MM-DD format" })
   date?: string
 }

@@ -3,19 +3,26 @@
   "version": "1.0.0",
   "description": "Central modular NestJS + Prisma + PostgreSQL backend for Hinthar School Platform (Gate Check-In, Students, Auth, and future modules)",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "nest build",
+    "build:tsc": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.ts\"",
     "start": "nest start",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
     "prisma:generate": "prisma generate",
-    "prisma:push": "prisma db push",
     "prisma:seed": "tsx prisma/seed.ts",
     "prisma:seed-demo": "tsx prisma/seed-demo.ts",
     "prisma:seed-example": "tsx prisma/seed-example.ts",
     "db:backup": "powershell -ExecutionPolicy Bypass -File scripts/backup-db.ps1",
+    "staff:reset-password": "tsx scripts/reset-staff-password.ts",
+    "test:guards": "npm run build:tsc && node --test scripts/test-guards.mjs",
+    "test:domain": "npm run build:tsc && node --test scripts/test-domain.mjs",
     "test:smoke": "node scripts/smoke-test.mjs"
   },
   "dependencies": {

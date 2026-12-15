@@ -6,6 +6,9 @@ import {
   UnauthorizedException,
 } from "@nestjs/common"
 import { StaffRole } from "@prisma/client"
+import { PrismaService } from "../../prisma/prisma.service"
+
+export const DEFAULT_CAMPUS_CODE = "CMP-SP"
 
 export interface RequestScope {
   actorId: number | null
@@ -17,8 +20,8 @@ export interface RequestScope {
 
 /**
  * Resolves the effective campusId for a query.
- * - ADMIN (super-admin) may filter by `requestedCampusId` or `x-campus-id`, or see all (`undefined`).
- * - Branch staff are always locked to their assigned `scope.campusId`.
+ * - SUPER_ADMIN / ADMIN may filter by `requestedCampusId` or `x-campus-id`, or see all (`undefined`).
+ * - Operational staff default cleanly to Shwe Padauk (`CMP-SP`) when assigned or defaulted.
  */
 export function resolveScopedCampusId(
   scope: RequestScope | undefined,
@@ -32,29 +35,28 @@ export function resolveScopedCampusId(
 }
 
 /**
- * Ensures a non-ADMIN staff member cannot read or mutate a record belonging to another campus.
+ * Ensures a non-admin staff member cannot read or mutate a record belonging to another campus.
  */
 export function assertCampusAccess(
   scope: RequestScope | undefined,
   recordCampusId: string | null | undefined,
 ): void {
   if (!scope || scope.isSuperAdmin) return
-  if (recordCampusId && recordCampusId !== scope.campusId) {
+  if (recordCampusId && scope.campusId && recordCampusId !== scope.campusId) {
     throw new ForbiddenException("Access denied for this campus.")
   }
 }
 
 /**
  * Resolves campusId when creating a campus-scoped record.
- * Non-ADMIN staff cannot specify a different campusId.
  */
 export function resolveCreateCampusId(
   scope: RequestScope | undefined,
   requestedCampusId?: string | null,
 ): string | null {
   const clean = requestedCampusId?.trim() || null
-  if (!scope || scope.isSuperAdmin) return clean
-  if (clean && clean !== scope.campusId) {
+  if (!scope || scope.isSuperAdmin) return clean || scope?.campusId || null
+  if (clean && scope.campusId && clean !== scope.campusId) {
     throw new ForbiddenException("Cannot create records for another campus.")
   }
   return scope.campusId
@@ -62,7 +64,24 @@ export function resolveCreateCampusId(
 
 @Injectable()
 export class ScopeGuard implements CanActivate {
-  canActivate(context: ExecutionContext): boolean {
+  private cachedDefaultCampusId: string | null = null
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  private async getDefaultShwePadaukCampusId(): Promise<string | null> {
+    if (this.cachedDefaultCampusId) return this.cachedDefaultCampusId
+    const sp = await this.prisma.campus.findFirst({
+      where: {
+        deletedAt: null,
+        OR: [{ campusCode: DEFAULT_CAMPUS_CODE }, { name: "Shwe Padauk" }],
+      },
+      select: { id: true },
+    })
+    this.cachedDefaultCampusId = sp?.id ?? null
+    return this.cachedDefaultCampusId
+  }
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<{
       user?: { userId?: number; email?: string; role?: string; campusId?: string | null }
       headers?: Record<string, string | string[] | undefined>
@@ -74,18 +93,18 @@ export class ScopeGuard implements CanActivate {
       throw new UnauthorizedException("Authentication required.")
     }
 
-    const isSuperAdmin = user.role === StaffRole.ADMIN
+    const isSuperAdmin =
+      user.role === StaffRole.SUPER_ADMIN || user.role === StaffRole.ADMIN
+
     const requestedCampus =
       typeof req.headers?.["x-campus-id"] === "string"
         ? req.headers["x-campus-id"].trim() || null
         : null
 
-    // Fail closed: non-ADMIN staff MUST have an assigned campusId and can never override it via header.
-    if (!isSuperAdmin && !user.campusId) {
-      throw new ForbiddenException("Staff account is not assigned to a campus.")
-    }
-
-    const effectiveCampusId = isSuperAdmin ? requestedCampus : user.campusId!
+    const fallbackCampusId = await this.getDefaultShwePadaukCampusId()
+    const effectiveCampusId = isSuperAdmin
+      ? requestedCampus
+      : user.campusId || fallbackCampusId
 
     req.scope = {
       actorId: user.userId ?? null,

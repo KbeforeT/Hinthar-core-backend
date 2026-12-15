@@ -1,29 +1,45 @@
 import { PrismaClient, StaffRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
+import crypto from "node:crypto"
 
 const prisma = new PrismaClient()
 
 async function main() {
-  const email = (process.env.ADMIN_EMAIL || "admin@hinthar.edu.mm").trim().toLowerCase()
-  const password = process.env.ADMIN_PASSWORD
-  if (!password || password.length < 10) {
-    throw new Error("Set ADMIN_PASSWORD (>= 10 chars) before seeding.")
+  const email = (process.env.SUPER_ADMIN_EMAIL || "").trim().toLowerCase()
+  const password = process.env.SUPER_ADMIN_PASSWORD
+  if (!email) {
+    throw new Error("Set SUPER_ADMIN_EMAIL before seeding.")
   }
-  const passwordHash = await bcrypt.hash(password, 12)
+  if (!password || password.length < 12) {
+    throw new Error("Set SUPER_ADMIN_PASSWORD (>= 12 chars) before seeding.")
+  }
+  const superAdminHash = await bcrypt.hash(password, 12)
+
+  // Ensure retired dummy admin@hinthar.edu.mm never persists
+  const legacyAdmin = await prisma.staffUser.findUnique({ where: { email: "admin@hinthar.edu.mm" } })
+  if (legacyAdmin) {
+    await prisma.loginOtp.deleteMany({ where: { staffUserId: legacyAdmin.id } })
+    await prisma.staffUser.delete({ where: { id: legacyAdmin.id } })
+  }
+
+  const shwePadauk = await prisma.campus.findFirst({
+    where: { OR: [{ campusCode: "CMP-SP" }, { name: "Shwe Padauk" }] },
+  })
+  const defaultCampusId = shwePadauk?.id ?? null
 
   await prisma.staffUser.upsert({
     where: { email },
-    update: { passwordHash, role: StaffRole.ADMIN, isActive: true },
+    update: { role: StaffRole.SUPER_ADMIN, isActive: true },
     create: {
       email,
-      passwordHash,
-      name: "Gate Administrator",
-      role: StaffRole.ADMIN,
+      passwordHash: superAdminHash,
+      name: "Hinthar Super Admin",
+      role: StaffRole.SUPER_ADMIN,
       isActive: true,
     },
   })
 
-  console.log("Seeded Core Admin:", email)
+  console.log("Seeded Core Super Admin:", email)
 
   const roleAccounts: { email: string; name: string; role: StaffRole }[] = [
     { email: "student-service@hinthar.edu.mm", name: "Student Service Admin", role: StaffRole.STUDENT_SERVICE_ADMIN },
@@ -34,21 +50,40 @@ async function main() {
     { email: "teacher@hinthar.edu.mm", name: "Teacher Account", role: StaffRole.TEACHER },
   ]
 
+  // Never reuse the SUPER_ADMIN password hash for operational role accounts.
+  // Each newly created operational account receives its own unique random password.
+  const createdEmails: string[] = []
   for (const acc of roleAccounts) {
-    await prisma.staffUser.upsert({
-      where: { email: acc.email },
-      update: { role: acc.role, isActive: true },
-      create: {
-        email: acc.email,
-        passwordHash,
-        name: acc.name,
-        role: acc.role,
-        isActive: true,
-      },
-    })
+    const existing = await prisma.staffUser.findUnique({ where: { email: acc.email } })
+    if (existing) {
+      await prisma.staffUser.update({
+        where: { email: acc.email },
+        data: { role: acc.role, campusId: defaultCampusId, isActive: true },
+      })
+    } else {
+      const uniquePassword = crypto.randomBytes(24).toString("base64url")
+      const uniqueHash = await bcrypt.hash(uniquePassword, 12)
+      await prisma.staffUser.create({
+        data: {
+          email: acc.email,
+          passwordHash: uniqueHash,
+          name: acc.name,
+          role: acc.role,
+          campusId: defaultCampusId,
+          isActive: true,
+        },
+      })
+      createdEmails.push(acc.email)
+    }
   }
 
-  console.log("Seeded Role Accounts:", roleAccounts.map((a) => `${a.email} (${a.role})`).join(", "))
+  if (createdEmails.length > 0) {
+    console.log(
+      "Created operational accounts with unique random passwords (set via /staff-accounts or `npm run staff:reset-password`):",
+      createdEmails.join(", "),
+    )
+  }
+  console.log("Synced Shwe Padauk Operational Accounts:", roleAccounts.map((a) => `${a.email} (${a.role})`).join(", "))
 }
 
 main()

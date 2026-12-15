@@ -6,7 +6,9 @@ import {
 } from "@nestjs/common"
 import crypto from "crypto"
 import QRCode from "qrcode"
+import type { RequestScope } from "../../common/guards/scope.guard"
 import { PrismaService } from "../../prisma/prisma.service"
+import { StudentsRepository } from "./students.repository"
 import {
   BulkImportStudentsDto,
   CreateStudentDto,
@@ -15,7 +17,10 @@ import {
 
 @Injectable()
 export class StudentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly repo: StudentsRepository,
+  ) {}
 
   private async generateQrData(token: string): Promise<string> {
     return QRCode.toDataURL(token, {
@@ -25,15 +30,12 @@ export class StudentsService {
     })
   }
 
-  async findAll() {
-    const students = await this.prisma.student.findMany({
-      omit: { qrCodeData: true },
-      orderBy: { uniqueCode: "asc" },
-    })
+  async findAll(scope?: RequestScope, includeFrozen = true) {
+    const students = await this.repo.findAllScoped(scope, includeFrozen)
     return { students }
   }
 
-  async create(dto: CreateStudentDto) {
+  async create(dto: CreateStudentDto, scope?: RequestScope) {
     const uniqueCode = dto.uniqueCode.trim().toUpperCase()
     const name = dto.name.trim()
     const className = dto.className?.trim() || null
@@ -44,8 +46,9 @@ export class StudentsService {
       throw new ConflictException(`Student code ${uniqueCode} already exists.`)
     }
 
-    const checkInToken = `tok_${uniqueCode.toLowerCase()}_${crypto.randomBytes(4).toString("hex")}`
+    const checkInToken = `tok_${uniqueCode.toLowerCase()}_${crypto.randomBytes(16).toString("hex")}`
     const qrCodeData = await this.generateQrData(checkInToken)
+    const campusId = await this.repo.resolveDefaultCampusId(scope)
 
     const student = await this.prisma.student.create({
       data: {
@@ -53,6 +56,7 @@ export class StudentsService {
         name,
         className,
         phone,
+        campusId,
         checkInToken,
         qrCodeData,
       },
@@ -61,18 +65,19 @@ export class StudentsService {
     return { student }
   }
 
-  async bulkImport(dto: BulkImportStudentsDto) {
+  async bulkImport(dto: BulkImportStudentsDto, scope?: RequestScope) {
     if (!dto.students || dto.students.length === 0) {
       throw new BadRequestException("No valid student rows provided.")
     }
 
+    const campusId = await this.repo.resolveDefaultCampusId(scope)
     let imported = 0
     for (const row of dto.students) {
       if (!row.uniqueCode || !row.name) continue
       const uniqueCode = row.uniqueCode.trim().toUpperCase()
       const token =
         row.checkInToken?.trim() ||
-        `tok_${uniqueCode.toLowerCase()}_${crypto.randomBytes(4).toString("hex")}`
+        `tok_${uniqueCode.toLowerCase()}_${crypto.randomBytes(16).toString("hex")}`
       const qrCodeData = await this.generateQrData(token)
 
       await this.prisma.student.upsert({
@@ -83,12 +88,14 @@ export class StudentsService {
           phone: row.phone?.trim() || null,
           checkInToken: token,
           qrCodeData,
+          deletedAt: null,
         },
         create: {
           uniqueCode,
           name: row.name.trim(),
           className: row.className?.trim() || null,
           phone: row.phone?.trim() || null,
+          campusId,
           checkInToken: token,
           qrCodeData,
         },
@@ -105,7 +112,7 @@ export class StudentsService {
       throw new NotFoundException("Student not found.")
     }
 
-    const checkInToken = `tok_${existing.uniqueCode.toLowerCase()}_${crypto.randomBytes(4).toString("hex")}`
+    const checkInToken = `tok_${existing.uniqueCode.toLowerCase()}_${crypto.randomBytes(16).toString("hex")}`
     const qrCodeData = await this.generateQrData(checkInToken)
 
     const student = await this.prisma.student.update({

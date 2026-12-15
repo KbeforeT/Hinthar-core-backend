@@ -2,6 +2,11 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { randomUUID } from "crypto"
 import * as QRCode from "qrcode"
 import { PrismaService } from "../prisma/prisma.service"
+import {
+  buildPaginatedResponse,
+  parseOptionalPagination,
+  type PaginationQuery,
+} from "../common/pagination"
 import { CreateStudentDto } from "./dto/create-student.dto"
 
 const STUDENT_INCLUDE = {
@@ -33,13 +38,46 @@ const STUDENT_INCLUDE = {
 export class StudentManagementService {
   constructor(private readonly prisma: PrismaService) {}
 
-  findAll() {
-    return this.prisma.student.findMany({
-      where: { deletedAt: null },
-      omit: { qrCodeData: true },
-      include: STUDENT_INCLUDE,
-      orderBy: { id: "desc" },
-    })
+  async findAll(query: PaginationQuery = {}) {
+    const q = query.q?.trim()
+    const where = {
+      deletedAt: null,
+      ...(q
+        ? {
+            OR: [
+              { name: { contains: q, mode: "insensitive" as const } },
+              { uniqueCode: { contains: q, mode: "insensitive" as const } },
+              { className: { contains: q, mode: "insensitive" as const } },
+              { phone: { contains: q, mode: "insensitive" as const } },
+              { email: { contains: q, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+    }
+
+    const pagination = parseOptionalPagination(query)
+    if (!pagination) {
+      return this.prisma.student.findMany({
+        where,
+        omit: { qrCodeData: true },
+        include: STUDENT_INCLUDE,
+        orderBy: { id: "desc" },
+      })
+    }
+
+    const [items, total] = await Promise.all([
+      this.prisma.student.findMany({
+        where,
+        omit: { qrCodeData: true },
+        include: STUDENT_INCLUDE,
+        orderBy: { id: "desc" },
+        skip: pagination.skip,
+        take: pagination.take,
+      }),
+      this.prisma.student.count({ where }),
+    ])
+
+    return buildPaginatedResponse(items, total, pagination)
   }
 
   async getQr(id: number) {

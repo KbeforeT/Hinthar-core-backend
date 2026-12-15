@@ -1,37 +1,40 @@
-# Project Overview (Backend)
+# Project Overview
 
 ## Product
 
-**`Hinthar-core-backend`** is the central NestJS 11 + Prisma 6 + PostgreSQL REST API (`/api/v1`) for the **Hinthar School Platform**, serving the unified **`hinthar-student-service-admin`** Next.js web application (port `3000`).
+**Hinthar Education SuperApp** is a unified school management platform built in TypeScript for **Hinthar Education** (operating first on **Shwe Padauk Campus** `CMP-SP`, architected for future multi-campus expansion to `Shwe Hinthar` and `Ywama` plus `ONLINE` delivery mode).
 
-See [current-state.md](./current-state.md) for what is implemented and verified today, and [vision-road.md](./vision-road.md) for the planned backward roadmap.
+The platform operates as **one core backend and PostgreSQL database** serving two strictly separated client surfaces:
 
-## Users and Roles (`StaffRole`)
+1. **Internal Staff Web Console (`apps/internal-admin`, Next.js 16, `aud: "internal"`):** Active production web console used on Shwe Padauk office computers/tablets by Founders (`SUPER_ADMIN`), School Admins (`ADMIN`), Student Service, Academic Admin, Finance Admin, Reception, and Gate QR Kiosk.
+2. **External Mobile SuperApp (`apps/external-mobile`, Target: Expo React Native for Android APK/Play Store & iOS App Store, `aud: "portal"`):** Target mobile app for Students, Parents (`GUARDIAN`), and Teachers with native KBZPay-style lock-screen push notifications (`FCM` / `APNs` / `Expo`).
 
-- **`ADMIN`**: Full access across Gate Check-In, Student Service, Academic Administration, Teachers, and Schedules.
-- **`STUDENT_SERVICE_ADMIN`**: Student directory, parent records, and Gate Check-In administration.
-- **`ACADEMIC_ADMIN`**: Academic years/terms, curriculum, schedules, teachers, and class/teacher attendance.
-- **`FINANCE_ADMIN`**: Scoped for directory/finance operations (Finance module pending requirements).
-- **`GATE_KIOSK`**: Locked to Gate Entry Kiosk scanning (`POST /attendance/pending`).
-- **`RECEPTION`**: Locked to Reception verification (`GET/DELETE /attendance/pending`, `POST /attendance/commit`).
-- **`TEACHER` / `STAFF`**: Scoped roles defined in `StaffRole` for Teacher self-service (planned in Vision Road Phase 3).
+See [current-state.md](./current-state.md) for verified runtime behavior today and [vision-road.md](./vision-road.md) for target milestones.
 
-## Domain Language
+## Internal Users & Roles (`StaffRole`)
 
-- **Student (`uniqueCode`)**: Enrolled learner identified by a school code (e.g. `HTS-001`) with a unique `checkInToken` and on-demand QR PNG (`qrCodeData`).
-- **Cohort / ClassGroup (`classCode`)**: Student class grouping (e.g. `K1`, `L1`) linked to an academic level, academic year, and courses.
-- **Academic Level (`levelCode`)**: Educational stage or year group (`IGCSE`, `IAL`, `Year 1`–`Year 9`).
-- **Major (`majorCode`) & Course (`courseCode`)**: Academic specialization and subject/curriculum units.
-- **Parent / Guardian (`parentCode`)**: Family contact linked to one or more students.
-- **Pending Scan (`PendingScan`)**: Gate Kiosk scan waiting for Reception confirmation or dismissal.
-- **Check-In (`CheckIn`)**: Daily campus arrival record (`qr`, `manual`, `medical_leave`).
-- **Frozen Student (`isFrozen`)**: Account temporarily blocked from QR/manual gate check-in (medical leave allowed).
-- **4:30 PM Daily Archive (`DailyArchive`)**: End-of-day gate check-in snapshot (`arrivedCount`, `medicalLeaveCount`, `frozenCount`, `missingCount`, `snapshotJson`).
-- **Schedule Slot (`ClassSchedule`) & Session (`ScheduleSession`)**: Recurring weekly timetable entry and date-specific generated teaching session.
-- **Session Attendance (`StudentSessionAttendance` / `TeacherSessionAttendance`)**: Per-period attendance (`1` Present, `0.5` Leave, `0` Absent) separate from Gate `CheckIn`.
+- **`SUPER_ADMIN` (`kthu00415@gmail.com`)**: Founder-level authority. Inherits all operational `ADMIN` access and is the **only** role allowed to create, deactivate, or reset passwords for internal accounts (split between `/staff-accounts` for `ADMIN` & staff, and `/super-admins` for co-founder `SUPER_ADMIN` accounts).
+- **`ADMIN`**: Full operational access across Shwe Padauk directories, schedules, attendance, check-in, and reports; cannot create or modify staff/admin accounts.
+- **`STUDENT_SERVICE_ADMIN`**: Student & parent directory, enrollments, and Gate Check-In ledger.
+- **`ACADEMIC_ADMIN`**: Academic calendar, curriculum (`AcademicLevel`, `Major`, `Course`), schedules, teachers, and student/teacher/guide session attendance.
+- **`FINANCE_ADMIN`**: Directory read access and Finance/Payroll screens *(Finance fee rules frozen pending Finance department interview)*.
+- **`RECEPTION`**: Station-locked to `/pending` to verify and confirm Gate QR scans (`PendingScan` → `CheckIn` + Parent `GATE_ARRIVAL` notification).
+- **`GATE_KIOSK`**: Station-locked to `/terminal` for QR badge scanning (`POST /api/v1/attendance/pending`).
+- **`TEACHER` / `STAFF`**: Scoped internal roles.
 
-## Domain Rules
+## External Users (`PortalRole`)
 
-- **O-Level (IGCSE) Fixed Exam Terms**: For `K Batch` / `L Batch`, `Term 1`–`Term 3` represent **Midterm**, **Final**, and **Pearson Exam**.
-- **Campus / Building**: `ClassGroup.room` and `ClassSchedule.room` store Campus/Building (`Shwe Padauk Campus`, `Shwe Hinthar Campus`, `Ywama Campus`, `Online`).
-- **Gate Check-In vs. Class Attendance**: Campus Gate Check-In (`CheckIn`) tracks daily **campus arrival** only and is separate from **class/session attendance** (`StudentSessionAttendance`), which will reuse `checkInToken` for classroom QR scanning in Vision Road Phase 3.
+- **`STUDENT`**: Views profile, QR badge (`checkInToken`), per-subject (`Course`) attendance %, confirmed Exam Timetables, marks, events, and submits answer-sheet photos for `ONLINE` exams only.
+- **`TEACHER`**: Views profile, timetable, teaching hours/attendance, assigned `Course` students, posts text assignments, and enters exam/assignment marks.
+- **`GUARDIAN` (Parent)**: Receives instant Gate QR arrival push notifications (`"[Student Name] arrived at Shwe Padauk Campus at [HH:mm]"`) + daily arrival history, and views linked children's profile, timetable, marks, and events.
+
+## Core Domain Terminology
+
+- **`Campus` (`CMP-SP`)**: Physical school branch (`Shwe Padauk` active default). `Online` is **not** a campus; online classes use `DeliveryMode.ONLINE` inside their host physical campus.
+- **`Course` (`courseCode`)**: Single authoritative Subject table (`37` live subjects such as `IGCSE Mathematics`, `IAL Physics`). The legacy duplicate `Subject` / `ClassSubject` tables have been retired.
+- **`ClassGroup` (`classCode`)**: Student class/cohort (e.g., `K2B`, `L2B`, `L Online`) linked to `AcademicLevel`, `AcademicYear`, and `Campus`.
+- **`Student` (`uniqueCode`)**: Permanent learner record with `checkInToken`, `isFrozen` status, `StudentEnrollment` (per-academic-year history), and `StudentSubjectEnrollment` (effective-dated subject membership).
+- **Combined-Class Session**: Simultaneous teaching of multiple classes by one teacher (e.g., `K2B + K4`) deduplicated by `(teacherId, date, startTime, endTime)` as **1 session** for teaching hours and `MMK` pay.
+- **Exam Workflows**:
+  - **IGCSE O Level (3 Terms):** Internal staff draws the school Exam Timetable (~1 month prior), confirms it (`DRAFT → CONFIRMED`), and notifies Students/Teachers/Parents. Marks are entered by Teachers.
+  - **IAL (22 Months, Pearson Edexcel):** Hinthar announces Pearson exam sittings; ready students notify Hinthar offline and staff registers their sitting entry.

@@ -71,19 +71,6 @@ export class CreateTermDto {
   @Matches(DATE_RE) endDate!: string
 }
 
-export class CreateSubjectDto {
-  @IsString() code!: string
-  @IsString() name!: string
-  @IsOptional() @IsString() board?: string
-}
-
-export class CreateClassSubjectDto {
-  @IsString() classId!: string
-  @IsString() subjectId!: string
-  @IsOptional() @IsString() teacherId?: string
-  @IsOptional() @IsNumber() @Min(0) hoursPerWeek?: number
-}
-
 export class StudentAttendanceRecordDto {
   @IsInt() studentId!: number
   @IsIn(STUDENT_STATUSES as unknown as string[]) status!: string

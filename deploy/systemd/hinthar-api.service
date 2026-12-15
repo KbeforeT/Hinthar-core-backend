@@ -5,7 +5,9 @@ After=network.target postgresql.service
 [Service]
 User=hinthar
 WorkingDirectory=/opt/hinthar/Hinthar-core-backend
-EnvironmentFile=/etc/hinthar/api.env
+Environment=NODE_ENV=production
+Environment=TZ=Asia/Yangon
+EnvironmentFile=/opt/hinthar/Hinthar-core-backend/.env
 ExecStartPre=/usr/bin/npx prisma migrate deploy
 ExecStart=/usr/bin/node dist/main
 Restart=always

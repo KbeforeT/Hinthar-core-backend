@@ -159,8 +159,6 @@ async function main() {
     prisma.importBatch.deleteMany(),
     prisma.scheduleSession.deleteMany(),
     prisma.classSchedule.deleteMany(),
-    prisma.classSubject.deleteMany(),
-    prisma.subject.deleteMany(),
     prisma.teacherAttendance.deleteMany(),
     prisma.checkIn.deleteMany(),
     prisma.pendingScan.deleteMany(),

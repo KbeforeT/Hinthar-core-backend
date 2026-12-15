@@ -4,11 +4,13 @@ import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger"
 import helmet from "helmet"
 import { AppModule } from "./app.module"
 import { getJwtSecret } from "./common/jwt-secret"
+import { requestIdMiddleware } from "./common/middleware/request-id.middleware"
 
 async function bootstrap() {
   getJwtSecret() // fail fast if JWT_SECRET is missing/weak
   const isProd = process.env.NODE_ENV === "production"
   const app = await NestFactory.create(AppModule)
+  app.use(requestIdMiddleware)
   app.use(helmet())
   app.enableShutdownHooks()
   app.getHttpAdapter().getInstance().set("trust proxy", 1)
@@ -46,6 +48,8 @@ async function bootstrap() {
   const port = Number(process.env.PORT) || 8000
   await app.listen(port, process.env.HOST || (isProd ? "127.0.0.1" : "0.0.0.0"))
   console.log(`Hinthar Core Backend running at http://localhost:${port}/api/v1`)
-  console.log(`API Docs (Swagger) at http://localhost:${port}/api/docs`)
+  if (!isProd) {
+    console.log(`API Docs (Swagger) at http://localhost:${port}/api/docs`)
+  }
 }
 bootstrap()

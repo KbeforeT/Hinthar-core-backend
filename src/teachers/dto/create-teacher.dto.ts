@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger"
+import { ApiProperty, ApiPropertyOptional, PartialType } from "@nestjs/swagger"
 import { IsEmail, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from "class-validator"
 
 export class CreateTeacherDto {
@@ -42,4 +42,11 @@ export class CreateTeacherDto {
   @IsOptional()
   @IsString()
   status?: string
+
+  @ApiPropertyOptional({ example: "cmp-sp-id" })
+  @IsOptional()
+  @IsString()
+  campusId?: string
 }
+
+export class UpdateTeacherDto extends PartialType(CreateTeacherDto) {}

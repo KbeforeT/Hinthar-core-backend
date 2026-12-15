@@ -9,11 +9,12 @@ export class ClassesService {
 
   findAll() {
     return this.prisma.classGroup.findMany({
+      where: { deletedAt: null },
       include: {
         level: true,
         academicYear: true,
         enrollments: {
-          where: { status: "ENROLLED" },
+          where: { status: "ENROLLED", deletedAt: null },
           include: {
             student: {
               include: { major: true, level: true },
@@ -101,7 +102,7 @@ export class ClassesService {
     for (const studentId of studentIds) {
       await this.prisma.classEnrollment.upsert({
         where: { studentId_classId: { studentId, classId } },
-        update: { status: "ENROLLED" },
+        update: { status: "ENROLLED", deletedAt: null },
         create: { studentId, classId, status: "ENROLLED" },
       })
       await this.prisma.student.update({
@@ -114,12 +115,13 @@ export class ClassesService {
   }
 
   async removeStudent(classId: string, studentId: number) {
-    await this.prisma.classEnrollment.deleteMany({
-      where: { classId, studentId },
+    await this.prisma.classEnrollment.updateMany({
+      where: { classId, studentId, deletedAt: null },
+      data: { status: "WITHDRAWN", deletedAt: new Date() },
     })
 
     const remaining = await this.prisma.classEnrollment.findFirst({
-      where: { studentId, status: "ENROLLED" },
+      where: { studentId, status: "ENROLLED", deletedAt: null },
       include: { classGroup: { include: { level: true } } },
     })
 
@@ -223,6 +225,9 @@ export class ClassesService {
   }
 
   remove(id: string) {
-    return this.prisma.classGroup.delete({ where: { id } })
+    return this.prisma.classGroup.update({
+      where: { id },
+      data: { deletedAt: new Date(), status: "ARCHIVED" },
+    })
   }
 }
