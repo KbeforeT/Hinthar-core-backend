@@ -170,7 +170,7 @@ export class AcademicsWorkflowService {
     if (isExtra) {
       if (!courseId) throw new BadRequestException("courseId is required for Extra Period")
       const [students, course, extraContainer] = await Promise.all([
-        this.cohorts.getCohortStudents(classId),
+        this.cohorts.getCohortStudents(classId, date),
         this.prisma.course.findUnique({ where: { id: courseId } }),
         this.prisma.classSchedule.findFirst({
           where: { classId, dayOfWeek: 0, courseId },
@@ -218,7 +218,7 @@ export class AcademicsWorkflowService {
     const resolvedCourse = await this.cohorts.resolveScheduleCourse(slot)
 
     const [studentsPerClass, sessions] = await Promise.all([
-      Promise.all(classIds.map((cid) => this.cohorts.getCohortStudents(cid))),
+      Promise.all(classIds.map((cid) => this.cohorts.getCohortStudents(cid, date))),
       this.prisma.scheduleSession.findMany({
         where: { scheduleId: { in: scheduleIds }, date },
         include: { studentSessionAttendances: true },
@@ -525,7 +525,7 @@ export class AcademicsWorkflowService {
     const studentsByClass = new Map<string, Awaited<ReturnType<AcademicsCohortsService["getCohortStudents"]>>>()
     await Promise.all(
       [...involvedClassIds].map(async (cid) => {
-        studentsByClass.set(cid, await this.cohorts.getCohortStudents(cid))
+        studentsByClass.set(cid, await this.cohorts.getCohortStudents(cid, mStart))
       }),
     )
 
@@ -724,7 +724,10 @@ export class AcademicsWorkflowService {
   }
 
   async workflowLive(classId: string, month: string) {
-    const students = await this.cohorts.getCohortStudents(classId)
+    const students = await this.cohorts.getCohortStudents(
+      classId,
+      month && month !== "ALL" ? `${month}-01` : undefined,
+    )
     const studentIds = students.map((s) => s.id)
     const records =
       studentIds.length > 0

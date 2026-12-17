@@ -6,6 +6,7 @@ import {
   ParseIntPipe,
   Post,
   Query,
+  Req,
   UseGuards,
 } from "@nestjs/common"
 import { StaffRole } from "@prisma/client"
@@ -18,6 +19,7 @@ import {
   BulkImportStudentsDto,
   CreateStudentDto,
   FreezeStudentDto,
+  InactiveStudentDto,
 } from "./dto/students.dto"
 import { StudentsService } from "./students.service"
 
@@ -52,7 +54,32 @@ export class StudentsController {
   }
 
   @Post(":id/freeze")
-  setFrozen(@Param("id", ParseIntPipe) id: number, @Body() dto: FreezeStudentDto) {
-    return this.studentsService.setFrozen(id, dto)
+  setFrozen(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: FreezeStudentDto,
+    @Req() req: { user?: { email?: string } },
+  ) {
+    return this.studentsService.setFrozen(id, dto, req.user?.email)
+  }
+
+  @Post(":id/inactive")
+  @Roles(StaffRole.ADMIN)
+  setInactive(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: InactiveStudentDto,
+    @Req()
+    req: {
+      ip?: string
+      user?: { userId?: number; email?: string; role?: string; campusId?: string | null }
+      scope?: { campusId?: string | null }
+    },
+  ) {
+    return this.studentsService.setInactive(id, dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
+      ip: req?.ip ?? null,
+    })
   }
 }

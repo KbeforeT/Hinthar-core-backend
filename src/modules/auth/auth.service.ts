@@ -15,9 +15,11 @@ import { DEFAULT_CAMPUS_CODE } from "../../common/guards/scope.guard"
 import { randomBytes, randomInt, createHash, timingSafeEqual } from "crypto"
 import { MailerService } from "./mailer.service"
 import {
+  AcceptStaffInviteDto,
   ChangePasswordDto,
   CreateStaffDto,
   CreateSuperAdminDto,
+  InviteStaffDto,
   LoginDto,
 } from "./dto/auth.dto"
 
@@ -522,7 +524,7 @@ export class AuthService {
   // PLACE 1: Normal ADMIN & Operational Staff Accounts (Excludes SUPER_ADMIN)
   // =========================================================================
   async listStaffAccounts() {
-    const staff = await this.prisma.staffUser.findMany({
+    const rows = await this.prisma.staffUser.findMany({
       where: { role: { not: StaffRole.SUPER_ADMIN } },
       select: {
         id: true,
@@ -531,11 +533,16 @@ export class AuthService {
         role: true,
         campusId: true,
         isActive: true,
+        inviteExpiresAt: true,
         createdAt: true,
         updatedAt: true,
       },
       orderBy: [{ role: "asc" }, { createdAt: "desc" }],
     })
+    const staff = rows.map(({ inviteExpiresAt, ...rest }) => ({
+      ...rest,
+      isInvited: Boolean(!rest.isActive && inviteExpiresAt),
+    }))
     return { staff }
   }
 
@@ -596,6 +603,137 @@ export class AuthService {
     })
 
     return { ok: true, staff: created }
+  }
+
+  async inviteStaff(
+    dto: InviteStaffDto,
+    actor: { userId: number; email: string; role: string },
+  ) {
+    if (dto.role === StaffRole.SUPER_ADMIN) {
+      throw new ForbiddenException(
+        "SUPER_ADMIN accounts cannot be created from the Staff endpoint. Use the Super Admin Vault.",
+      )
+    }
+
+    const email = dto.email.trim().toLowerCase()
+    if (RETIRED_EMAILS.has(email)) {
+      throw new BadRequestException("This reserved email address is retired and cannot be used.")
+    }
+
+    const exists = await this.prisma.staffUser.findUnique({ where: { email } })
+    if (exists) {
+      throw new ConflictException("A staff account with this email already exists.")
+    }
+
+    const role = dto.role || StaffRole.STAFF
+    const defaultCampusId =
+      role === StaffRole.ADMIN ? null : await this.getDefaultCampusId()
+
+    const rawToken = randomBytes(32).toString("hex")
+    const inviteTokenHash = hashRefreshToken(rawToken)
+    const expiresHours = 72
+    const inviteExpiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000)
+    const placeholderHash = await bcrypt.hash(randomBytes(32).toString("hex"), 12)
+
+    const created = await this.prisma.staffUser.create({
+      data: {
+        email,
+        passwordHash: placeholderHash,
+        name: dto.name.trim(),
+        fullName: dto.name.trim(),
+        role,
+        campusId: defaultCampusId,
+        isActive: false,
+        inviteTokenHash,
+        inviteExpiresAt,
+      },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        campusId: true,
+        isActive: true,
+        createdAt: true,
+      },
+    })
+
+    const baseUrl = (
+      process.env.INTERNAL_APP_URL ||
+      process.env.FRONTEND_URL ||
+      "http://localhost:3000"
+    ).replace(/\/$/, "")
+    const invitePath = `/accept-invite?token=${rawToken}`
+    const inviteUrl = `${baseUrl}${invitePath}`
+
+    await this.mailer.sendStaffInvite({
+      to: created.email,
+      name: created.name || created.email,
+      role: created.role,
+      inviteUrl,
+      expiresHours,
+    })
+
+    await this.writeAuthAudit({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      method: "POST",
+      path: "/api/v1/auth/staff/invite",
+      action: "INVITE_STAFF_ACCOUNT",
+      entityId: String(created.id),
+      payload: { email: created.email, role: created.role },
+    })
+
+    return {
+      ok: true,
+      staff: { ...created, isInvited: true },
+      invitePath,
+    }
+  }
+
+  async acceptStaffInvite(dto: AcceptStaffInviteDto) {
+    const tokenHash = hashRefreshToken(dto.token.trim())
+    const user = await this.prisma.staffUser.findUnique({
+      where: { inviteTokenHash: tokenHash },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        inviteExpiresAt: true,
+      },
+    })
+    if (!user) {
+      throw new BadRequestException("Invalid or already used invitation link.")
+    }
+    if (!user.inviteExpiresAt || user.inviteExpiresAt <= new Date()) {
+      throw new BadRequestException("Invitation link has expired. Ask an admin to re-invite you.")
+    }
+
+    const passwordHash = await bcrypt.hash(dto.password, 12)
+    await this.prisma.staffUser.update({
+      where: { id: user.id },
+      data: {
+        passwordHash,
+        isActive: true,
+        inviteTokenHash: null,
+        inviteExpiresAt: null,
+        tokenVersion: { increment: 1 },
+      },
+    })
+
+    await this.writeAuthAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      method: "POST",
+      path: "/api/v1/auth/staff/accept-invite",
+      action: "ACCEPT_STAFF_INVITE",
+      entityId: String(user.id),
+      payload: { email: user.email },
+    })
+
+    return { ok: true, email: user.email }
   }
 
   async updateStaffStatus(

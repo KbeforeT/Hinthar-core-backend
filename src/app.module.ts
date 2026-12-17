@@ -26,6 +26,8 @@ import { StudentsModule } from "./modules/students/students.module"
 import { AttendanceModule } from "./modules/attendance/attendance.module"
 import { CommunicationsModule } from "./modules/communications/communications.module"
 import { ReportsModule } from "./reports/reports.module"
+import { PeriodRecordsModule } from "./records/period-records.module"
+import { TeachingHoursModule } from "./teaching-hours/teaching-hours.module"
 
 @Module({
   imports: [
@@ -54,6 +56,8 @@ import { ReportsModule } from "./reports/reports.module"
     AttendanceModule,
     CommunicationsModule,
     ReportsModule,
+    PeriodRecordsModule,
+    TeachingHoursModule,
     // Future modules plug in cleanly right here:
     // EnrollmentsModule,
     // WalletModule,

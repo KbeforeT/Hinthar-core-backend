@@ -212,13 +212,38 @@ test("PortalJwtGuard rejects frozen student accounts immediately", async () => {
 
   const mockPrisma = {
     student: {
-      findUnique: async () => ({ deletedAt: null, isFrozen: true }),
+      findUnique: async () => ({ deletedAt: null, isFrozen: true, accountStatus: "FROZEN" }),
     },
   }
   const guard = new PortalJwtGuard(mockPrisma)
   await assert.rejects(
     () => guard.canActivate(makeContext({ headers: { authorization: `Bearer ${portalToken}` } })),
     /frozen/i,
+  )
+})
+
+test("PortalJwtGuard rejects INACTIVE (left school) student accounts immediately", async () => {
+  const portalToken = await new SignJWT({
+    aud: "portal",
+    portalRole: "STUDENT",
+    studentId: 43,
+    email: "left@hinthar.edu.mm",
+    name: "Left Student",
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("1h")
+    .sign(getJwtSecret())
+
+  const mockPrisma = {
+    student: {
+      findUnique: async () => ({ deletedAt: null, isFrozen: false, accountStatus: "INACTIVE" }),
+    },
+  }
+  const guard = new PortalJwtGuard(mockPrisma)
+  await assert.rejects(
+    () => guard.canActivate(makeContext({ headers: { authorization: `Bearer ${portalToken}` } })),
+    /inactive/i,
   )
 })
 

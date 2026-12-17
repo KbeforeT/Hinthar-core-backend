@@ -36,5 +36,11 @@ See [current-state.md](./current-state.md) for verified runtime behavior today a
 - **`Student` (`uniqueCode`)**: Permanent learner record with `checkInToken`, `isFrozen` status, `StudentEnrollment` (per-academic-year history), and `StudentSubjectEnrollment` (effective-dated subject membership).
 - **Combined-Class Session**: Simultaneous teaching of multiple classes by one teacher (e.g., `K2B + K4`) deduplicated by `(teacherId, date, startTime, endTime)` as **1 session** for teaching hours and `MMK` pay.
 - **Exam Workflows**:
-  - **IGCSE O Level (3 Terms):** Internal staff draws the school Exam Timetable (~1 month prior), confirms it (`DRAFT → CONFIRMED`), and notifies Students/Teachers/Parents. Marks are entered by Teachers.
-  - **IAL (22 Months, Pearson Edexcel):** Hinthar announces Pearson exam sittings; ready students notify Hinthar offline and staff registers their sitting entry.
+  - **IGCSE O Level (18 months, 15-mo payment plan, 2 intakes/yr May/Jun & Oct/Nov; active Shwe Padauk intakes `K`, `L`)**: **3 internal exams** every ~3 months (`Term 1 → Final 1 → Final 2`). Official Pearson exams are **2 sittings/yr** (May/Jun & Oct/Nov); most take all 6 subjects at once.
+  - **IAL A Level (23 months, 4-mo payment plan; active intakes `D`, `E`, `F`, `G`)**: No formal school-wide exam (in-class quizzes/tests only). Official Pearson exams are **3 sittings/yr** (`Jan`, `May`, `Oct`); ~6 papers/subject split across sittings.
+  - **Language Classes**: Currently **German** and **Chinese** (opened per intake; English planned, French paused).
+- **Shwe Padauk Student Service Daily SOP** *(full spec: [`../docs/shwe-padauk-student-service-and-yearly-records.md`](../docs/shwe-padauk-student-service-and-yearly-records.md) / `.doc`)*:
+  - **Phone Custody**: O Level student phones collected `08:30–16:15` (temporary release only for ICT/teacher request).
+  - **3-Day Unexcused Absence Rule**: Student absent **3 days in 1 week without parent leave** → report to Manager + contact Parent directly (`StudentNotice`).
+  - **Teacher Attendance & Payroll Cutoff**: Part-time teachers sign every session; pre-mark **`L` (Leave)** for advance leave; **weekly** cross-check with Finance; finalize and submit on the **25th of every month**.
+- **Detailed Traceable Academic Year Records (Not Summary-Only)**: Every academic year must retain **row-level, auditable detail** (enrollment, subject, gate check-in, session attendance, teacher session/cover, exam marks, invoices/payments, `AuditLog`) so every record can be traced back to actor, timestamp, class, student, and teacher — never summary-only totals.

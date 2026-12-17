@@ -51,10 +51,15 @@ export class PortalJwtGuard implements CanActivate {
         const student = studentId
           ? await this.prisma.student.findUnique({
               where: { id: studentId },
-              select: { deletedAt: true, isFrozen: true },
+              select: { deletedAt: true, isFrozen: true, accountStatus: true },
             })
           : null
-        if (!student || student.deletedAt || student.isFrozen) {
+        if (
+          !student ||
+          student.deletedAt ||
+          student.isFrozen ||
+          (student.accountStatus || "").toUpperCase() === "INACTIVE"
+        ) {
           throw new UnauthorizedException("Student portal account is inactive or frozen.")
         }
       } else if (role === "GUARDIAN") {

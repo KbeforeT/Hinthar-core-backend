@@ -110,6 +110,12 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
       )
     }
 
+    if ((student.accountStatus || "").toUpperCase() === "INACTIVE") {
+      throw new ForbiddenException(
+        `${student.name} is marked Inactive (left school).`
+      )
+    }
+
     const today = toLocalDateString()
     const alreadyCheckedIn = await this.prisma.checkIn.findUnique({
       where: { studentId_date: { studentId: student.id, date: today } },
@@ -182,6 +188,9 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
     }
     if (student.isFrozen && checkInType !== "medical_leave") {
       throw new ForbiddenException("Cannot check in a frozen student account.")
+    }
+    if ((student.accountStatus || "").toUpperCase() === "INACTIVE") {
+      throw new ForbiddenException("Cannot check in an Inactive student who left school.")
     }
 
     const existing = await this.prisma.checkIn.findUnique({
@@ -256,7 +265,7 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
 
     const [students, checkIns] = await Promise.all([
       this.prisma.student.findMany({
-        where: { deletedAt: null },
+        where: { deletedAt: null, accountStatus: { not: "INACTIVE" } },
         omit: { qrCodeData: true },
         orderBy: { uniqueCode: "asc" },
       }),
@@ -313,7 +322,7 @@ export class AttendanceService implements OnModuleInit, OnModuleDestroy {
 
     const [students, checkIns] = await Promise.all([
       this.prisma.student.findMany({
-        where: { deletedAt: null },
+        where: { deletedAt: null, accountStatus: { not: "INACTIVE" } },
         orderBy: { uniqueCode: "asc" },
       }),
       this.prisma.checkIn.findMany({ where: { date, deletedAt: null } }),

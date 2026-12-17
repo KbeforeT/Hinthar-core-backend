@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import { assertSessionAcademicYearOpen } from "../common/utils/academic-year-lock.util"
 import { schoolDate } from "../common/utils/date.util"
 import { PrismaService } from "../prisma/prisma.service"
 import { MarkTeacherAttendanceDto } from "./dto/academics.dto"
@@ -461,6 +462,7 @@ export class AcademicsTeacherAttendanceService {
   async markTeacher(dto: MarkTeacherAttendanceDto) {
     const session = await this.prisma.scheduleSession.findUnique({ where: { id: dto.sessionId } })
     if (!session) throw new NotFoundException("Session not found")
+    await assertSessionAcademicYearOpen(this.prisma, dto.sessionId)
     const teacherId = dto.teacherId ?? session.actualTeacherId ?? session.teacherId
     if (!teacherId) throw new BadRequestException("No teacher assigned to this session; pass teacherId.")
 

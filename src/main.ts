@@ -1,6 +1,7 @@
 import { ValidationPipe } from "@nestjs/common"
 import { NestFactory } from "@nestjs/core"
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger"
+import { json, urlencoded } from "express"
 import helmet from "helmet"
 import { AppModule } from "./app.module"
 import { getJwtSecret } from "./common/jwt-secret"
@@ -10,6 +11,8 @@ async function bootstrap() {
   getJwtSecret() // fail fast if JWT_SECRET is missing/weak
   const isProd = process.env.NODE_ENV === "production"
   const app = await NestFactory.create(AppModule)
+  app.use(json({ limit: "10mb" }))
+  app.use(urlencoded({ extended: true, limit: "10mb" }))
   app.use(requestIdMiddleware)
   app.use(helmet())
   app.enableShutdownHooks()

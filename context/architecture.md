@@ -3,9 +3,9 @@
 > For the full human-readable Architecture & Design Patterns blueprint, see [`../docs/system-design.md`](../docs/system-design.md).
 > For the complete inventory of Modules, Screens, Navigation, and Database Attributes, see [`../docs/platform-catalog.md`](../docs/platform-catalog.md).
 
-## Two-Repository Layout
+## Repository Layout
 
-The platform operates in **two standalone TypeScript repositories**:
+The platform operates in **two implemented TypeScript repositories** plus a planned (not built) `external-mobile` slot:
 
 ```text
 microrepo/
@@ -17,7 +17,7 @@ microrepo/
 │   ├── scripts/                     # test-guards.mjs, test-domain.mjs, smoke-test.mjs
 │   ├── deploy/                      # systemd service templates, nginx template, backup scripts
 │   └── src/                         # NestJS modules, guards, common utilities
-└── hinthar-student-service-admin/   # Next.js 16 App Router BFF + Internal Staff Console (:3000)
+└── internal-app/                     # Next.js 16 App Router BFF + Internal Staff Console (:3000)
     ├── AGENTS.md
     ├── context/                     # Synchronized project truth
     └── src/
@@ -32,7 +32,7 @@ microrepo/
 ## System Data Flow
 
 ```text
-  hinthar-student-service-admin (Port 3000, Next.js 16 BFF, separate JWT_SECRET)
+  internal-app (Port 3000, Next.js 16 BFF, separate JWT_SECRET)
          │  /api/* Route Handlers (httpOnly cookies + Bearer JWT via proxyToBackend)
          ▼
   Hinthar-core-backend (Port 8000, NestJS 11, /api/v1, TZ=Asia/Yangon)
@@ -55,7 +55,8 @@ microrepo/
    - **Timezone Utility (`src/common/utils/date.util.ts`)**: single authoritative `Asia/Yangon` calendar date/month/hour converter (`schoolDate`, `schoolMonth`, `toLocalDateString`, `getSchoolTimeParts`).
    - **Academics Facade (`src/academics/`)**: `AcademicsService` delegates to 5 focused domain services (`years`, `cohorts`, `teachers`, `reports`, `workflow`) + `academics-shared.ts` (DAG, zero circular deps).
    - **Data Access (`src/common/repositories/base-scoped.repository.ts`)**: centralizes `deletedAt: null`, default `CMP-SP` campus stamping, and `isFrozen: false` active roll defaults.
-2. **`hinthar-student-service-admin` (`Next.js 16` + `React 19` + `Tailwind CSS v4`)**:
+   - **Record & Seal (Phase 0 implemented 2026-12-15)**: per-year truth on `StudentEnrollment` (`status`, `leftAt`, `leftReason`, `leftRecordedBy`, `leftNote`, `leftDateEstimated`) with one freeze write path; `PeriodRecord` (student/teacher/school x month/year, row-level hash) and versioned `SealAction` remain **planned** for Phases 1-2. Full specification: [`../docs/record-and-seal-design.md`](../docs/record-and-seal-design.md).
+2. **`internal-app` (`Next.js 16` + `React 19` + `Tailwind CSS v4`)**:
    - `src/app/`: App Router pages and `/api/*` BFF proxies.
    - `src/lib/backend-fetch.ts`: centralized `proxyToBackend` / `backendFetch` helper (401 fail-closed, 204 passthrough, 502 handling).
    - `src/lib/date-utils.ts`: pins `SCHOOL_TIME_ZONE = "Asia/Yangon"` for calendar dates and formatted timestamps.

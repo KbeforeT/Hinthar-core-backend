@@ -1,6 +1,22 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from "@nestjs/common"
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from "@nestjs/common"
 import { ApiQuery, ApiTags } from "@nestjs/swagger"
 import { StaffRole } from "@prisma/client"
+import type { Response } from "express"
 import { Roles } from "../common/decorators/roles.decorator"
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../common/guards/roles.guard"
@@ -8,13 +24,17 @@ import { ScopeGuard } from "../common/guards/scope.guard"
 import { AcademicsService } from "./academics.service"
 import {
   AssignClassYearDto,
+  CloseAcademicYearDto,
   CreateAcademicYearDto,
   CreateSubjectSessionDto,
   CreateTeacherCoverSessionDto,
   CreateTermDto,
+  ImportStudentSheetDto,
   MarkStudentAttendanceDto,
   MarkTeacherAttendanceDto,
   UpdateAcademicYearDto,
+  UpdateEnrollmentSheetRowDto,
+  UpdateEnrollmentSubjectsDto,
   UpdateSessionDto,
   UpdateTeacherHourlyRateDto,
   UpdateTermDto,
@@ -22,6 +42,12 @@ import {
   WorkflowMonthSaveDto,
   WorkflowSubmitDto,
 } from "./dto/academics.dto"
+
+type AuthenticatedReq = {
+  ip?: string
+  user?: { userId?: number; email?: string; role?: string; campusId?: string | null }
+  scope?: { campusId?: string | null }
+}
 
 @ApiTags("academics")
 @Controller("academics")
@@ -34,8 +60,133 @@ export class AcademicsController {
   @Post("years") createYear(@Body() dto: CreateAcademicYearDto) { return this.svc.createYear(dto) }
   @Patch("years/:id") updateYear(@Param("id") id: string, @Body() body: UpdateAcademicYearDto) { return this.svc.updateYear(id, body) }
   @Patch("years/:id/current") setCurrent(@Param("id") id: string) { return this.svc.setCurrentYear(id) }
-  @Post("years/:id/close") @Roles(StaffRole.ADMIN) closeYear(@Param("id") id: string) { return this.svc.setYearClosed(id, true) }
-  @Post("years/:id/reopen") @Roles(StaffRole.ADMIN) reopenYear(@Param("id") id: string) { return this.svc.setYearClosed(id, false) }
+
+  @Get("years/:id/close-preview")
+  @Roles(StaffRole.ACADEMIC_ADMIN, StaffRole.ADMIN)
+  getYearClosePreview(@Param("id") id: string) {
+    return this.svc.getYearClosePreview(id)
+  }
+
+  @Post("years/:id/close")
+  @Roles(StaffRole.ACADEMIC_ADMIN)
+  closeYear(
+    @Param("id") id: string,
+    @Body() dto: CloseAcademicYearDto,
+    @Req() req: AuthenticatedReq,
+  ) {
+    return this.svc.closeAcademicYear(id, {
+      confirmEarlyClose: dto?.confirmEarlyClose,
+      closeReason: dto?.closeReason,
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      ip: req?.ip ?? null,
+    })
+  }
+
+  @Post("years/:id/reopen")
+  @Roles(StaffRole.ACADEMIC_ADMIN)
+  reopenYear() {
+    return this.svc.reopenAcademicYear()
+  }
+
+  @Get("years/:id/sheet")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
+  getYearSheet(
+    @Param("id") id: string,
+    @Query("q") q?: string,
+    @Query("classId") classId?: string,
+    @Query("status") status?: string,
+  ) {
+    return this.svc.getYearSheet(id, { q, classId, status })
+  }
+
+  @Patch("years/:id/enrollments/:enrollmentId")
+  @Roles(StaffRole.ACADEMIC_ADMIN)
+  updateEnrollmentSheetRow(
+    @Param("id") id: string,
+    @Param("enrollmentId") enrollmentId: string,
+    @Body() dto: UpdateEnrollmentSheetRowDto,
+    @Req() req: AuthenticatedReq,
+  ) {
+    return this.svc.updateEnrollmentSheetRow(id, enrollmentId, dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      ip: req?.ip ?? null,
+    })
+  }
+
+  @Get("years/:id/enrollments/:enrollmentId/subjects")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
+  getEnrollmentSubjectHistory(
+    @Param("id") id: string,
+    @Param("enrollmentId") enrollmentId: string,
+  ) {
+    return this.svc.getEnrollmentSubjectHistory(id, enrollmentId)
+  }
+
+  @Put("years/:id/enrollments/:enrollmentId/subjects")
+  @Roles(StaffRole.ACADEMIC_ADMIN)
+  updateEnrollmentSubjects(
+    @Param("id") id: string,
+    @Param("enrollmentId") enrollmentId: string,
+    @Body() dto: UpdateEnrollmentSubjectsDto,
+    @Req() req: AuthenticatedReq,
+  ) {
+    return this.svc.updateEnrollmentSubjects(id, enrollmentId, dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      ip: req?.ip ?? null,
+    })
+  }
+
+  @Get("years/:id/export")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
+  async exportYearWorkbook(@Param("id") id: string, @Res() res: Response) {
+    const { buffer, fileName } = await this.svc.exportYearWorkbook(id)
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`)
+    res.setHeader("Cache-Control", "no-store")
+    res.send(buffer)
+  }
+
+  @Get("years/:id/classes/:classId/export")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
+  async exportSingleClass(
+    @Param("id") id: string,
+    @Param("classId") classId: string,
+    @Query("format") format: string | undefined,
+    @Res() res: Response,
+  ) {
+    const fmt = (format || "xlsx").toLowerCase() === "csv" ? "csv" : "xlsx"
+    const { buffer, fileName, contentType } = await this.svc.exportSingleClass(id, classId, fmt)
+    res.setHeader("Content-Type", contentType)
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`)
+    res.setHeader("Cache-Control", "no-store")
+    res.send(buffer)
+  }
+
+  @Post("years/:id/import")
+  @Roles(StaffRole.ADMIN)
+  importYearSheet(
+    @Param("id") id: string,
+    @Body() dto: ImportStudentSheetDto,
+    @Req() req: AuthenticatedReq,
+  ) {
+    return this.svc.importYearSheet(id, dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
+      ip: req?.ip ?? null,
+    })
+  }
+
   @Post("years/:id/terms") createTerm(@Param("id") id: string, @Body() dto: CreateTermDto) { return this.svc.createTerm(id, dto) }
   @Patch("terms/:termId") updateTerm(@Param("termId") termId: string, @Body() body: UpdateTermDto) { return this.svc.updateTerm(termId, body) }
   @Delete("terms/:termId") deleteTerm(@Param("termId") termId: string) { return this.svc.deleteTerm(termId) }
@@ -135,23 +286,31 @@ export class AcademicsController {
     return this.svc.deleteSession(id)
   }
   @Post("attendance/students") markStudents(@Body() dto: MarkStudentAttendanceDto) { return this.svc.markStudents(dto) }
-  @Post("attendance/teachers") markTeacher(@Body() dto: MarkTeacherAttendanceDto) { return this.svc.markTeacher(dto) }
-  @Post("attendance/teachers/batch") markTeachersBatch(@Body() body: { records: MarkTeacherAttendanceDto[] }) {
+  @Post("attendance/teachers")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
+  markTeacher(@Body() dto: MarkTeacherAttendanceDto) { return this.svc.markTeacher(dto) }
+
+  @Post("attendance/teachers/batch")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
+  markTeachersBatch(@Body() body: { records: MarkTeacherAttendanceDto[] }) {
     return this.svc.markTeachersBatch(body?.records || [])
   }
 
   @Get("teachers/overview")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
   getTeachersOverview() {
     return this.svc.getTeachersOverview()
   }
 
   @Get("teachers/sessions")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
   @ApiQuery({ name: "teacherId", required: false })
   teacherSessionsForDate(@Query("date") date: string, @Query("teacherId") teacherId?: string) {
     return this.svc.teacherSessionsForDate(date, teacherId)
   }
 
   @Get("teachers/:teacherId/sessions-list")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
   @ApiQuery({ name: "mode", required: false })
   @ApiQuery({ name: "month", required: false })
   @ApiQuery({ name: "until", required: false })
@@ -167,6 +326,7 @@ export class AcademicsController {
   }
 
   @Post("teachers/:teacherId/cover-session")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
   createTeacherDirectCoverSession(
     @Param("teacherId") teacherId: string,
     @Body() dto: CreateTeacherCoverSessionDto,
@@ -178,6 +338,7 @@ export class AcademicsController {
   }
 
   @Get("teachers/:teacherId/schedule")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
   teacherSchedule(@Param("teacherId") teacherId: string) {
     return this.svc.teacherSchedule(teacherId)
   }

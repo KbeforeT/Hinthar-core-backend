@@ -17,9 +17,11 @@ import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../../common/guards/roles.guard"
 import { AuthService } from "./auth.service"
 import {
+  AcceptStaffInviteDto,
   ChangePasswordDto,
   CreateStaffDto,
   CreateSuperAdminDto,
+  InviteStaffDto,
   LoginDto,
   LogoutDto,
   RefreshTokenDto,
@@ -120,6 +122,22 @@ export class AuthController {
     @Body() dto: CreateStaffDto,
   ) {
     return this.authService.createStaff(dto, req.user)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(StaffRole.SUPER_ADMIN)
+  @Post("staff/invite")
+  inviteStaff(
+    @Req() req: { user: { userId: number; email: string; role: string } },
+    @Body() dto: InviteStaffDto,
+  ) {
+    return this.authService.inviteStaff(dto, req.user)
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post("staff/accept-invite")
+  acceptStaffInvite(@Body() dto: AcceptStaffInviteDto) {
+    return this.authService.acceptStaffInvite(dto)
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

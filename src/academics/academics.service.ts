@@ -10,6 +10,9 @@ import {
 } from "./dto/academics.dto"
 import { AcademicsCohortsService } from "./academics-cohorts.service"
 import { AcademicsReportsService } from "./academics-reports.service"
+import { AcademicsSheetExportService } from "./academics-sheet-export.service"
+import { AcademicsSheetImportService } from "./academics-sheet-import.service"
+import { AcademicsSheetsService } from "./academics-sheets.service"
 import { AcademicsTeachersService } from "./academics-teachers.service"
 import { AcademicsWorkflowService } from "./academics-workflow.service"
 import { AcademicsYearsService } from "./academics-years.service"
@@ -17,6 +20,9 @@ import { AcademicsYearsService } from "./academics-years.service"
 /**
  * Facade delegating to focused Academics domain services:
  * - AcademicsYearsService (academic years, terms, class assignment)
+ * - AcademicsSheetsService (per-year/class student sheets, subject history, year close & immutable snapshots)
+ * - AcademicsSheetExportService (ExcelJS multi-tab & single-class exports)
+ * - AcademicsSheetImportService (Google Sheet xlsx/csv migration import with dry-run preview)
  * - AcademicsCohortsService (cohorts, subjects, sessions, student attendance)
  * - AcademicsTeachersService (teacher overviews, cover sessions, scheduling, teacher attendance)
  * - AcademicsReportsService (subject/teacher/student reports)
@@ -26,6 +32,9 @@ import { AcademicsYearsService } from "./academics-years.service"
 export class AcademicsService {
   constructor(
     private readonly years: AcademicsYearsService,
+    private readonly sheets: AcademicsSheetsService,
+    private readonly sheetExport: AcademicsSheetExportService,
+    private readonly sheetImport: AcademicsSheetImportService,
     private readonly cohorts: AcademicsCohortsService,
     private readonly teachers: AcademicsTeachersService,
     private readonly reports: AcademicsReportsService,
@@ -39,7 +48,46 @@ export class AcademicsService {
   updateYear(id: string, body: Parameters<AcademicsYearsService["updateYear"]>[1]) {
     return this.years.updateYear(id, body)
   }
-  setYearClosed(id: string, isClosed: boolean) { return this.years.setYearClosed(id, isClosed) }
+  getYearClosePreview(id: string) { return this.sheets.getYearClosePreview(id) }
+  closeAcademicYear(id: string, opts: Parameters<AcademicsSheetsService["closeAcademicYear"]>[1]) {
+    return this.sheets.closeAcademicYear(id, opts)
+  }
+  reopenAcademicYear() { return this.sheets.reopenAcademicYear() }
+  getYearSheet(id: string, query?: Parameters<AcademicsSheetsService["getYearSheet"]>[1]) {
+    return this.sheets.getYearSheet(id, query)
+  }
+  updateEnrollmentSheetRow(
+    yearId: string,
+    enrollmentId: string,
+    dto: Parameters<AcademicsSheetsService["updateEnrollmentSheetRow"]>[2],
+    actor: Parameters<AcademicsSheetsService["updateEnrollmentSheetRow"]>[3],
+  ) {
+    return this.sheets.updateEnrollmentSheetRow(yearId, enrollmentId, dto, actor)
+  }
+  updateEnrollmentSubjects(
+    yearId: string,
+    enrollmentId: string,
+    dto: Parameters<AcademicsSheetsService["updateEnrollmentSubjects"]>[2],
+    actor: Parameters<AcademicsSheetsService["updateEnrollmentSubjects"]>[3],
+  ) {
+    return this.sheets.updateEnrollmentSubjects(yearId, enrollmentId, dto, actor)
+  }
+  getEnrollmentSubjectHistory(yearId: string, enrollmentId: string) {
+    return this.sheets.getEnrollmentSubjectHistory(yearId, enrollmentId)
+  }
+  exportYearWorkbook(yearId: string) {
+    return this.sheetExport.exportYearWorkbook(yearId)
+  }
+  exportSingleClass(yearId: string, classId: string, format: "xlsx" | "csv" = "xlsx") {
+    return this.sheetExport.exportSingleClass(yearId, classId, format)
+  }
+  importYearSheet(
+    yearId: string,
+    dto: Parameters<AcademicsSheetImportService["importYearSheet"]>[1],
+    actor: Parameters<AcademicsSheetImportService["importYearSheet"]>[2],
+  ) {
+    return this.sheetImport.importYearSheet(yearId, dto, actor)
+  }
   createTerm(yearId: string, dto: CreateTermDto) { return this.years.createTerm(yearId, dto) }
   updateTerm(termId: string, body: Parameters<AcademicsYearsService["updateTerm"]>[1]) {
     return this.years.updateTerm(termId, body)

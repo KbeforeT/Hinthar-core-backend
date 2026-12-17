@@ -6,7 +6,7 @@ import {
   type RequestScope,
 } from "../common/guards/scope.guard"
 import { PrismaService } from "../prisma/prisma.service"
-import { CreateTeacherDto, UpdateTeacherDto } from "./dto/create-teacher.dto"
+import { CreateTeacherDto, UpdateTeacherDto, UpsertTeacherLevelRatesDto } from "./dto/create-teacher.dto"
 
 @Injectable()
 export class TeachersService {
@@ -18,6 +18,14 @@ export class TeachersService {
       where: {
         deletedAt: null,
         ...(campusId ? { campusId } : {}),
+      },
+      include: {
+        levelRates: {
+          include: {
+            level: { select: { id: true, levelCode: true, title: true } },
+          },
+          orderBy: { level: { sortOrder: "asc" } },
+        },
       },
       orderBy: { fullName: "asc" },
     })
@@ -107,6 +115,50 @@ export class TeachersService {
     return this.prisma.teacher.update({
       where: { id },
       data: { deletedAt: new Date(), status: "ARCHIVED" },
+    })
+  }
+
+  async upsertLevelRates(
+    id: string,
+    dto: UpsertTeacherLevelRatesDto,
+    scope?: RequestScope,
+  ) {
+    const existing = await this.prisma.teacher.findUnique({ where: { id } })
+    if (!existing || existing.deletedAt) {
+      throw new NotFoundException(`Teacher ${id} not found.`)
+    }
+    assertCampusAccess(scope, existing.campusId)
+
+    const items = dto.rates ?? []
+    await this.prisma.$transaction(async (tx) => {
+      for (const item of items) {
+        const levelId = item.levelId?.trim()
+        if (!levelId) continue
+        if (item.hourlyRate === null || item.hourlyRate === undefined) {
+          await tx.teacherLevelRate.deleteMany({
+            where: { teacherId: id, levelId },
+          })
+        } else {
+          const rate = Math.round(Number(item.hourlyRate))
+          await tx.teacherLevelRate.upsert({
+            where: { teacherId_levelId: { teacherId: id, levelId } },
+            create: { teacherId: id, levelId, hourlyRate: rate },
+            update: { hourlyRate: rate },
+          })
+        }
+      }
+    })
+
+    return this.prisma.teacher.findUnique({
+      where: { id },
+      include: {
+        levelRates: {
+          include: {
+            level: { select: { id: true, levelCode: true, title: true } },
+          },
+          orderBy: { level: { sortOrder: "asc" } },
+        },
+      },
     })
   }
 }

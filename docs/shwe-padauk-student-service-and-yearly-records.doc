@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta charset="utf-8" />
+<title>Hinthar Education — Shwe Padauk Student Service Process &amp; Traceable Academic Year Record Spec</title>
+<style>
+  body { font-family: Calibri, Arial, sans-serif; font-size: 11pt; color: #1a1f2e; line-height: 1.45; margin: 32px; }
+  h1 { font-size: 18pt; color: #0e203d; border-bottom: 2px solid #007aff; padding-bottom: 6px; margin-bottom: 8px; }
+  h2 { font-size: 13pt; color: #0e203d; margin-top: 20px; margin-bottom: 6px; border-bottom: 1px solid #d5dbe6; padding-bottom: 3px; }
+  h3 { font-size: 11pt; color: #005bb5; margin-top: 12px; margin-bottom: 4px; }
+  .meta { font-size: 9.5pt; color: #4a5568; margin-bottom: 14px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0 14px 0; font-size: 10pt; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background-color: #eef2f7; color: #0e203d; font-weight: bold; }
+  ul, ol { margin: 4px 0 10px 20px; }
+  li { margin-bottom: 3px; }
+  .callout { background-color: #f0f6ff; border-left: 4px solid #007aff; padding: 8px 12px; margin: 12px 0; }
+</style>
+</head>
+<body>
+
+<h1>Hinthar Education — Shwe Padauk Student Service Process &amp; Traceable Academic Year Record Spec</h1>
+<p class="meta">
+  <strong>Last Updated:</strong> 2026-12-15 &nbsp;|&nbsp;
+  <strong>Campus:</strong> Shwe Padauk (CMP-SP) &nbsp;|&nbsp;
+  <strong>Scope:</strong> O Level (IGCSE), A Level (IAL), Language Classes, Daily Student Service SOP &amp; Detailed Yearly Records
+</p>
+
+<div class="callout">
+  <strong>Core Rule — Detailed, Traceable Records (NOT Summary-Only):</strong>
+  Every academic year MUST keep row-level, auditable detail (who, when, which class, student, teacher, subject, session, exam mark, and payment). Totals/summaries are calculated from detail rows — never replacing them — and closed academic years are locked read-only forever.
+</div>
+
+<h2>1. Detailed Traceable Records Required per Academic Year</h2>
+<ul>
+  <li><strong>Students &amp; Enrollments:</strong> Every <code>StudentEnrollment</code> (academic year, class, level, major, status, date) and subject membership (<code>StudentSubjectEnrollment</code> / legacy <code>Student.courses</code> fallback).</li>
+  <li><strong>Student Gate &amp; Class Attendance:</strong> Every <code>CheckIn</code> row and every <code>StudentSessionAttendance</code> row (session ID, date, time, course, status, note, <code>markedBy</code>, <code>markedAt</code>).</li>
+  <li><strong>Teachers &amp; Part-Time Session Attendance:</strong> Every <code>ClassSchedule</code> version (<code>ACTIVE | PENDING | ARCHIVED</code>, <code>effectiveFrom/To</code>), every <code>ScheduleSession</code> (scheduled <code>teacherId</code>, cover <code>actualTeacherId</code>, room, subject), and every <code>TeacherSessionAttendance</code> row (<code>status</code>, <code>arrivedAt</code>, <code>leftAt</code>, <code>minutesTaught</code>, <code>note</code>). Simultaneous classes (e.g., K2B + K4) deduplicate by <code>(teacherId, date, startTime, endTime)</code> as <strong>1 teaching session</strong>.</li>
+  <li><strong>Exams &amp; Marks:</strong> Every <code>Exam</code> (date, class, subject, maxMarks, isLocked) and every <code>ExamMark</code> (student, obtainedMarks, gradeLabel, remark, <code>enteredBy</code>, <code>updatedAt</code>).</li>
+  <li><strong>Finance &amp; Payments (Append-Only):</strong> Every <code>FeeStructure</code>, <code>StudentInvoice</code>, and <code>InvoicePayment</code> (amountMmk, method, reference, note, <code>recordedBy</code>, <code>paidAt</code>). Never hard-delete posted payments.</li>
+  <li><strong>Audit Trail &amp; Read-Only Lock:</strong> Every mutation logged in <code>AuditLog</code>; historical tables use <code>deletedAt</code> soft-deletes and <code>onDelete: Restrict</code>. Closed years (<code>isClosed = true</code>) block edits via <code>academic-year-lock.util.ts</code>.</li>
+</ul>
+
+<h2>2. Shwe Padauk Programs &amp; Active Intakes</h2>
+<table>
+  <tr>
+    <th>Program</th>
+    <th>Duration</th>
+    <th>Intakes / Year</th>
+    <th>Payment Plan</th>
+    <th>Current Active Intakes</th>
+  </tr>
+  <tr>
+    <td><strong>O Level (IGCSE)</strong></td>
+    <td>18 months</td>
+    <td>2 / year (May/Jun &amp; Oct/Nov)</td>
+    <td>15-month monthly plan</td>
+    <td><strong>K</strong> (6+ months in), <strong>L</strong> (started Nov 10). <em>(J is at Shwe Bonya.)</em></td>
+  </tr>
+  <tr>
+    <td><strong>A Level (IAL)</strong></td>
+    <td>23 months</td>
+    <td>Rolling batches</td>
+    <td>Every 4 months</td>
+    <td><strong>D</strong> (almost complete), <strong>E</strong>, <strong>F</strong>, <strong>G</strong> (started Jul).</td>
+  </tr>
+  <tr>
+    <td><strong>Language</strong></td>
+    <td>Per intake</td>
+    <td>Opens with new intakes</td>
+    <td>Per course</td>
+    <td><strong>German</strong>, <strong>Chinese</strong>. <em>(English planned; French paused.)</em></td>
+  </tr>
+</table>
+<p><em>Note:</em> O Level May/June intake aligns with Year 9 students finishing finals in May and enrolling in June.</p>
+
+<h2>3. Exam Workflows</h2>
+<table>
+  <tr>
+    <th>Track</th>
+    <th>Internal School Exams</th>
+    <th>Official Pearson Edexcel Exams</th>
+  </tr>
+  <tr>
+    <td><strong>O Level (IGCSE)</strong></td>
+    <td>3 internal exams (~every 3 months): <strong>Term 1 &rarr; Final 1 &rarr; Final 2</strong>.</td>
+    <td>2 sittings / year (<strong>May/Jun</strong> &amp; <strong>Oct/Nov</strong>). Most take all 6 subjects together; some split (e.g., 4 + 2).</td>
+  </tr>
+  <tr>
+    <td><strong>A Level (IAL)</strong></td>
+    <td>No formal school-wide exam; teachers assess via in-class quizzes / class tests.</td>
+    <td>3 sittings / year (<strong>Jan</strong>, <strong>May</strong>, <strong>Oct</strong>). Each subject has ~6 papers; students split papers across sittings until all 6 are complete.</td>
+  </tr>
+</table>
+
+<h2>4. Daily Student Service SOP (Shwe Padauk)</h2>
+<h3>A. Front Desk &amp; O Level Phone Custody (08:30 &ndash; 16:15)</h3>
+<ul>
+  <li>Handle reception calls and parent inquiries.</li>
+  <li>Collect O Level student phones from <strong>08:30 to 16:15</strong>; temporarily release only when requested by a teacher for ICT/class work, and return permanently after school.</li>
+</ul>
+
+<h3>B. Student Attendance &amp; 3-Day Unexcused Absence Rule</h3>
+<ul>
+  <li>Track daily gate check-ins and session-by-session class attendance.</li>
+  <li>If a student is <strong>absent 3 days in 1 week without parent leave/permission</strong>:
+    <ol>
+      <li>Report immediately to the <strong>Manager</strong>.</li>
+      <li>Contact the <strong>Parent directly</strong> and record a Student Notice (notifies both Student &amp; linked Parent).</li>
+    </ol>
+  </li>
+</ul>
+
+<h3>C. Part-Time Teacher Attendance &amp; Finance Handover</h3>
+<ul>
+  <li>Part-time teachers must record/sign every teaching session with actual time taught.</li>
+  <li><strong>Advance Leave (L):</strong> Pre-mark <strong>L (Leave)</strong> on affected sessions when a teacher requests leave ahead of time (and assign substitute <code>actualTeacherId</code> if covered).</li>
+  <li><strong>Weekly Check:</strong> Cross-check teacher attendance with <strong>Finance once every week</strong>.</li>
+  <li><strong>Monthly Cutoff (25th):</strong> Finalize and submit teacher attendance to <strong>Finance on the 25th of every month</strong> for payroll.</li>
+</ul>
+
+<h2>5. System Mapping &amp; Next Enhancements</h2>
+<table>
+  <tr>
+    <th>Process / Requirement</th>
+    <th>Current Status</th>
+    <th>Next Detail Enhancement</th>
+  </tr>
+  <tr>
+    <td>Row-level yearly DB schema (<code>onDelete: Restrict</code>)</td>
+    <td>Implemented</td>
+    <td>&mdash;</td>
+  </tr>
+  <tr>
+    <td>Closed-year write lock (<code>academic-year-lock.util.ts</code>)</td>
+    <td>Implemented</td>
+    <td>Keep applying to any new mutation routes</td>
+  </tr>
+  <tr>
+    <td>Student yearly record &amp; PDF (<code>/students/[id]</code>)</td>
+    <td>Implemented</td>
+    <td>Include row-level session attendance detail list in export</td>
+  </tr>
+  <tr>
+    <td>Full-year archive &amp; PDF (<code>/academic-year</code>)</td>
+    <td>Implemented</td>
+    <td>Expand with full row-level traceable attendance, exam mark, and payment detail exports</td>
+  </tr>
+  <tr>
+    <td>3-Day Unexcused Absence Alert &rarr; Parent Notice</td>
+    <td>Planned</td>
+    <td>Auto-flag from <code>StudentSessionAttendance</code></td>
+  </tr>
+  <tr>
+    <td>25th Payroll Cutoff Detail Sheet &amp; PDF</td>
+    <td>Planned</td>
+    <td>26th &rarr; 25th session-by-session sheet for Finance</td>
+  </tr>
+  <tr>
+    <td>A Level Pearson Paper Sitting Tracker (Jan/May/Oct)</td>
+    <td>Planned</td>
+    <td>Track individual papers per sitting</td>
+  </tr>
+  <tr>
+    <td>O Level 15-mo / A Level 4-mo Installments</td>
+    <td>Pending Finance sign-off</td>
+    <td>After Finance department interview</td>
+  </tr>
+</table>
+
+</body>
+</html>

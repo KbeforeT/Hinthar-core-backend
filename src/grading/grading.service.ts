@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import { assertAcademicYearOpen } from "../common/utils/academic-year-lock.util"
 import { schoolDate } from "../common/utils/date.util"
 import { assertCampusAccess, resolveCreateCampusId, type RequestScope } from "../common/guards/scope.guard"
 import { PrismaService } from "../prisma/prisma.service"
@@ -171,6 +172,7 @@ export class GradingService {
     if (!exam || exam.deletedAt) throw new NotFoundException("Exam not found.")
     assertCampusAccess(scope, exam.campusId)
     if (exam.isLocked) throw new BadRequestException("Exam is locked and read-only.")
+    await assertAcademicYearOpen(this.prisma, exam.academicYearId)
 
     const gradeSystems = await this.prisma.gradeSystem.findMany({
       where: { deletedAt: null },

@@ -1,8 +1,9 @@
 import { Injectable, NotFoundException } from "@nestjs/common"
 import { PrismaService } from "../prisma/prisma.service"
+import { TeachingHoursService } from "../teaching-hours/teaching-hours.service"
 import { AcademicsCohortsService } from "./academics-cohorts.service"
+import { buildPayrollHours } from "./academics-payroll-hours"
 import {
-  CORE_CAMPUSES,
   formatExactDuration,
   normalizeCampus,
   statusBucket,
@@ -16,6 +17,7 @@ export class AcademicsReportsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cohorts: AcademicsCohortsService,
+    private readonly teachingHours: TeachingHoursService,
   ) {}
 
   // ---- Reports ----
@@ -144,167 +146,74 @@ export class AcademicsReportsService {
   }
 
   async teacherHours(from: string, to: string, teacherId?: string, campusFilter?: string) {
-    const rawRows = await this.prisma.teacherSessionAttendance.findMany({
-      where: {
-        teacherId,
-        session: { date: { gte: from, lte: to } },
-      },
-      include: {
-        teacher: true,
-        session: {
-          include: {
-            schedule: {
-              include: {
-                classGroup: true,
-                course: true,
-              },
-            },
-          },
-        },
-      },
-      orderBy: { session: { date: "asc" } },
-    })
+    // Hours, statuses and combined-class dedupe all come from the shared
+    // teaching-hours calculator, so Payroll can never disagree with the report.
+    const result = await this.teachingHours.getTeachingHours({ from, to, teacherId })
 
-    // Deduplicate combined-cohort rows at the same teacherId + date + time slot
-    const slotGroups = new Map<string, typeof rawRows>()
-    for (const r of rawRows) {
-      const key = `${r.teacherId}|${r.session.date}|${r.session.startTime}|${r.session.endTime}`
-      const list = slotGroups.get(key)
-      if (list) list.push(r)
-      else slotGroups.set(key, [r])
-    }
-    const dedupedRows = [...slotGroups.values()].map((group) => {
-      const sorted = [...group].sort((a, b) =>
-        a.session.schedule.classGroup.title.localeCompare(b.session.schedule.classGroup.title),
-      )
-      const rep = sorted[0]
-      const cohortTitles = [...new Set(sorted.map((g) => g.session.schedule.classGroup.title))].sort()
-      return {
-        ...rep,
-        campus: normalizeCampus(rep.session.schedule.room),
-        session: {
-          ...rep.session,
-          schedule: {
-            ...rep.session.schedule,
-            classGroup: {
-              ...rep.session.schedule.classGroup,
-              title: cohortTitles.join(" + "),
-            },
-          },
-        },
-      }
-    })
+    const markedRows = result.rows.filter((row) => row.status !== "UNKNOWN")
+    const sessionIds = [...new Set(markedRows.map((row) => row.sessionId))]
+    const teacherIds = [...new Set(markedRows.map((row) => row.teacherId))]
 
-    const campusStats = new Map<
-      string,
-      { campus: string; sessions: number; minutes: number; teacherCost: number }
-    >()
-    for (const c of CORE_CAMPUSES) {
-      campusStats.set(c, { campus: c, sessions: 0, minutes: 0, teacherCost: 0 })
-    }
-    for (const r of dedupedRows) {
-      const taughtMin = r.minutesTaught ?? 0
-      const rate = r.teacher.hourlyRate ?? 0
-      const cost = (taughtMin / 60) * rate
-      const entry = campusStats.get(r.campus) ?? {
-        campus: r.campus,
-        sessions: 0,
-        minutes: 0,
-        teacherCost: 0,
-      }
-      entry.sessions += 1
-      entry.minutes += taughtMin
-      entry.teacherCost += cost
-      campusStats.set(r.campus, entry)
-    }
-
-    const rows = campusFilter
-      ? dedupedRows.filter((r) => r.campus.toLowerCase() === campusFilter.trim().toLowerCase())
-      : dedupedRows
-
-    const campusBreakdown = [...campusStats.values()].map((c) => ({
-      campus: c.campus,
-      sessions: c.sessions,
-      minutes: c.minutes,
-      hours: Math.round((c.minutes / 60) * 100) / 100,
-      exactHoursLabel: formatExactDuration(c.minutes),
-      teacherCost: Math.round(c.teacherCost * 100) / 100,
-    }))
-    const totals = new Map<
-      string,
-      {
-        teacherId: string
-        name: string
-        hourlyRate: number | null
-        sessions: number
-        presentCount: number
-        leaveCount: number
-        absentCount: number
-        scoreSum: number
-        minutes: number
-        scheduledMinutes: number
-      }
-    >()
-    const enrichedRows = rows.map((r) => {
-      const schedMin = Math.max(0, toMinutes(r.session.endTime) - toMinutes(r.session.startTime))
-      const taughtMin = r.minutesTaught ?? 0
-      const score = statusToScore(r.status)
-      const bucket = statusBucket(r.status)
-      const rate = r.teacher.hourlyRate ?? null
-      const exactHours = Math.round((taughtMin / 60) * 100) / 100
-      const t = totals.get(r.teacherId) ?? {
-        teacherId: r.teacherId,
-        name: r.teacher.fullName,
-        hourlyRate: rate,
-        sessions: 0,
-        presentCount: 0,
-        leaveCount: 0,
-        absentCount: 0,
-        scoreSum: 0,
-        minutes: 0,
-        scheduledMinutes: 0,
-      }
-      t.sessions += 1
-      if (bucket === "present") t.presentCount += 1
-      else if (bucket === "leave") t.leaveCount += 1
-      else t.absentCount += 1
-      t.scoreSum += score
-      t.minutes += taughtMin
-      t.scheduledMinutes += schedMin
-      totals.set(r.teacherId, t)
-      return {
-        ...r,
-        score,
-        scheduledMinutes: schedMin,
-        durationMinutes: schedMin,
-        durationLabel: formatExactDuration(schedMin),
-        exactHours,
-        exactHoursLabel: formatExactDuration(taughtMin),
-        hourlyRate: rate,
-        sessionPay: rate !== null ? Math.round((taughtMin / 60) * rate * 100) / 100 : null,
-      }
-    })
-    return {
-      from,
-      to,
-      campus: campusFilter ?? null,
-      campusBreakdown,
-      totals: [...totals.values()].map((t) => {
-        const hours = Math.round((t.minutes / 60) * 100) / 100
-        return {
-          ...t,
-          absences: t.absentCount,
-          hours,
-          exactHoursLabel: formatExactDuration(t.minutes),
-          scheduledHours: Math.round((t.scheduledMinutes / 60) * 100) / 100,
-          scheduledHoursLabel: formatExactDuration(t.scheduledMinutes),
-          teachingHourRate:
-            t.scheduledMinutes > 0 ? Math.round((t.minutes / t.scheduledMinutes) * 1000) / 10 : null,
-          attendanceRate: t.sessions > 0 ? Math.round((t.scoreSum / t.sessions) * 1000) / 10 : null,
-          totalPay: t.hourlyRate !== null ? Math.round((t.minutes / 60) * t.hourlyRate * 100) / 100 : null,
-        }
+    // Campus is still derived from the timetable room, matching the existing
+    // Payroll filters (Shwe Padauk / Shwe Hinthar / Ywama).
+    const [sessions, teachers] = await Promise.all([
+      this.prisma.scheduleSession.findMany({
+        where: { id: { in: sessionIds } },
+        select: { id: true, room: true, schedule: { select: { room: true } } },
       }),
-      rows: enrichedRows,
+      this.prisma.teacher.findMany({
+        where: { id: { in: teacherIds } },
+        select: {
+          id: true,
+          teacherCode: true,
+          fullName: true,
+          hourlyRate: true,
+          levelRates: {
+            select: {
+              levelId: true,
+              hourlyRate: true,
+              level: { select: { title: true } },
+            },
+          },
+        },
+      }),
+    ])
+
+    const campusBySession = new Map(
+      sessions.map((session) => [
+        session.id,
+        normalizeCampus(session.schedule?.room ?? session.room ?? null),
+      ]),
+    )
+    const teacherInfo = new Map(
+      teachers.map((teacher) => [
+        teacher.id,
+        {
+          id: teacher.id,
+          teacherCode: teacher.teacherCode,
+          fullName: teacher.fullName,
+          hourlyRate: teacher.hourlyRate,
+          levelRates: teacher.levelRates.map((lr) => ({
+            levelId: lr.levelId,
+            levelTitle: lr.level.title,
+            hourlyRate: lr.hourlyRate,
+          })),
+        },
+      ]),
+    )
+
+    const report = buildPayrollHours({
+      result,
+      campusBySession,
+      teachers: teacherInfo,
+      campusFilter,
+    })
+
+    return {
+      from: result.window.from,
+      to: result.window.to,
+      campus: campusFilter ?? null,
+      ...report,
     }
   }
 

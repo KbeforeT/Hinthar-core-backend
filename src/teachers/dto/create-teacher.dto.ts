@@ -1,5 +1,15 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from "@nestjs/swagger"
-import { IsEmail, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from "class-validator"
+import { Type } from "class-transformer"
+import {
+  IsArray,
+  IsEmail,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+  ValidateNested,
+} from "class-validator"
 
 export class CreateTeacherDto {
   @ApiPropertyOptional({ example: "TCH-001" })
@@ -50,3 +60,24 @@ export class CreateTeacherDto {
 }
 
 export class UpdateTeacherDto extends PartialType(CreateTeacherDto) {}
+
+export class TeacherLevelRateInputDto {
+  @ApiProperty({ example: "lvl-a-level" })
+  @IsString()
+  @IsNotEmpty()
+  levelId: string
+
+  @ApiPropertyOptional({ example: 35000, nullable: true })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  hourlyRate?: number | null
+}
+
+export class UpsertTeacherLevelRatesDto {
+  @ApiProperty({ type: [TeacherLevelRateInputDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => TeacherLevelRateInputDto)
+  rates: TeacherLevelRateInputDto[]
+}

@@ -6,13 +6,17 @@ import {
 } from "@nestjs/common"
 import crypto from "crypto"
 import QRCode from "qrcode"
+import { AuditService } from "../../audit/audit.service"
 import type { RequestScope } from "../../common/guards/scope.guard"
+import { setStudentFrozen } from "../../common/utils/student-freeze.util"
+import { setStudentInactive } from "../../common/utils/student-inactive.util"
 import { PrismaService } from "../../prisma/prisma.service"
 import { StudentsRepository } from "./students.repository"
 import {
   BulkImportStudentsDto,
   CreateStudentDto,
   FreezeStudentDto,
+  InactiveStudentDto,
 } from "./dto/students.dto"
 
 @Injectable()
@@ -20,6 +24,7 @@ export class StudentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: StudentsRepository,
+    private readonly auditService?: AuditService,
   ) {}
 
   private async generateQrData(token: string): Promise<string> {
@@ -127,16 +132,45 @@ export class StudentsService {
     return { student }
   }
 
-  async setFrozen(id: number, dto: FreezeStudentDto) {
-    const existing = await this.prisma.student.findUnique({ where: { id } })
-    if (!existing) {
-      throw new NotFoundException("Student not found.")
-    }
-
-    const student = await this.prisma.student.update({
-      where: { id },
-      data: { isFrozen: dto.isFrozen },
+  async setFrozen(id: number, dto: FreezeStudentDto, actorEmail?: string) {
+    const student = await setStudentFrozen(this.prisma, {
+      studentId: id,
+      isFrozen: dto.isFrozen,
+      leftAt: dto.leftAt,
+      leftReason: dto.leftReason,
+      leftNote: dto.leftNote,
+      actorEmail,
     })
+
+    return { student }
+  }
+
+  async setInactive(
+    id: number,
+    dto: InactiveStudentDto,
+    actor?: {
+      actorId?: number | null
+      actorEmail?: string | null
+      actorRole?: string | null
+      campusId?: string | null
+      ip?: string | null
+    },
+  ) {
+    const student = await setStudentInactive(
+      this.prisma,
+      {
+        studentId: id,
+        isInactive: dto.isInactive,
+        date: dto.date,
+        reason: dto.reason,
+        actorId: actor?.actorId ?? null,
+        actorEmail: actor?.actorEmail ?? null,
+        actorRole: actor?.actorRole ?? null,
+        campusId: actor?.campusId ?? null,
+        ip: actor?.ip ?? null,
+      },
+      this.auditService ?? null,
+    )
 
     return { student }
   }

@@ -1,5 +1,6 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common"
 import { PrismaService } from "../prisma/prisma.service"
+import { inspectAcademicYearDateWarnings } from "./academics-sheets.service"
 import { CreateAcademicYearDto, CreateTermDto } from "./dto/academics.dto"
 
 @Injectable()
@@ -7,26 +8,43 @@ export class AcademicsYearsService {
   constructor(private readonly prisma: PrismaService) {}
 
   // ---- Academic years & terms ----
-  listYears() {
-    return this.prisma.academicYear.findMany({
+  async listYears() {
+    const years = await this.prisma.academicYear.findMany({
       include: {
-        terms: { orderBy: { startDate: "asc" } },
+        terms: { where: { deletedAt: null }, orderBy: { startDate: "asc" } },
         classes: {
+          where: { deletedAt: null },
           include: {
             level: true,
-            _count: { select: { enrollments: true, schedules: true } },
+            _count: { select: { enrollments: true, studentEnrollments: true, schedules: true } },
           },
-          orderBy: { title: "asc" },
+          orderBy: [{ sortOrder: "asc" }, { title: "asc" }],
+        },
+        _count: {
+          select: {
+            studentEnrollments: true,
+            enrollmentSnapshots: true,
+          },
         },
       },
       orderBy: { startDate: "desc" },
     })
+
+    return years.map((y) => ({
+      ...y,
+      dateWarnings: inspectAcademicYearDateWarnings(y.label, y.startDate, y.endDate),
+    }))
   }
 
   async createYear(dto: CreateAcademicYearDto) {
     if (dto.startDate >= dto.endDate) throw new BadRequestException("End date must be after start date.")
     return this.prisma.$transaction(async (tx) => {
-      if (dto.isCurrent) await tx.academicYear.updateMany({ data: { isCurrent: false } })
+      if (dto.isCurrent) {
+        await tx.academicYear.updateMany({
+          where: { isCurrent: true },
+          data: { isCurrent: false },
+        })
+      }
       return tx.academicYear.create({
         data: {
           label: dto.label.trim(),
@@ -42,8 +60,14 @@ export class AcademicsYearsService {
   async setCurrentYear(id: string) {
     const year = await this.prisma.academicYear.findUnique({ where: { id } })
     if (!year) throw new NotFoundException("Academic year not found")
+    if (year.isClosed) {
+      throw new BadRequestException("Cannot set a closed academic year as the current active year.")
+    }
     await this.prisma.$transaction([
-      this.prisma.academicYear.updateMany({ data: { isCurrent: false } }),
+      this.prisma.academicYear.updateMany({
+        where: { isCurrent: true },
+        data: { isCurrent: false },
+      }),
       this.prisma.academicYear.update({ where: { id }, data: { isCurrent: true } }),
     ])
     return { id, isCurrent: true }
@@ -52,6 +76,9 @@ export class AcademicsYearsService {
   async updateYear(id: string, body: { label?: string; batchSeries?: string | null; startDate?: string; endDate?: string }) {
     const year = await this.prisma.academicYear.findUnique({ where: { id } })
     if (!year) throw new NotFoundException("Academic year not found")
+    if (year.isClosed) {
+      throw new BadRequestException(`Academic year "${year.label}" is closed and permanently read-only.`)
+    }
     const startDate = body.startDate ?? year.startDate
     const endDate = body.endDate ?? year.endDate
     if (startDate >= endDate) throw new BadRequestException("End date must be after start date.")
@@ -63,7 +90,10 @@ export class AcademicsYearsService {
         startDate,
         endDate,
       },
-      include: { terms: { orderBy: { startDate: "asc" } }, classes: { include: { level: true } } },
+      include: {
+        terms: { where: { deletedAt: null }, orderBy: { startDate: "asc" } },
+        classes: { where: { deletedAt: null }, include: { level: true }, orderBy: [{ sortOrder: "asc" }, { title: "asc" }] },
+      },
     })
     if (body.label !== undefined && updated.label !== year.label) {
       await this.prisma.student.updateMany({
@@ -71,20 +101,21 @@ export class AcademicsYearsService {
         data: { academicYear: updated.label },
       })
     }
-    return updated
+    return {
+      ...updated,
+      dateWarnings: inspectAcademicYearDateWarnings(updated.label, updated.startDate, updated.endDate),
+    }
   }
 
-  async setYearClosed(id: string, isClosed: boolean) {
-    const year = await this.prisma.academicYear.findUnique({ where: { id } })
-    if (!year) throw new NotFoundException("Academic year not found")
-    return this.prisma.academicYear.update({
-      where: { id },
-      data: {
-        isClosed,
-        closedAt: isClosed ? new Date() : null,
-      },
-      include: { terms: { orderBy: { startDate: "asc" } }, classes: { include: { level: true } } },
-    })
+  async setYearClosed(_id: string, isClosed: boolean) {
+    if (!isClosed) {
+      throw new ForbiddenException(
+        "Closed academic years are permanently read-only and cannot be reopened.",
+      )
+    }
+    throw new BadRequestException(
+      "Use AcademicsSheetsService.closeAcademicYear to snapshot and close an academic year.",
+    )
   }
 
   async createTerm(yearId: string, dto: CreateTermDto) {
@@ -129,11 +160,20 @@ export class AcademicsYearsService {
   }
 
   async assignClassAcademicYear(classId: string, academicYearId: string | null) {
-    const cls = await this.prisma.classGroup.findUnique({ where: { id: classId } })
+    const cls = await this.prisma.classGroup.findUnique({
+      where: { id: classId },
+      include: { academicYear: true },
+    })
     if (!cls) throw new NotFoundException("Cohort not found")
+    if (cls.academicYear?.isClosed) {
+      throw new BadRequestException(`Academic year "${cls.academicYear.label}" is closed (read-only).`)
+    }
     if (academicYearId) {
       const year = await this.prisma.academicYear.findUnique({ where: { id: academicYearId } })
       if (!year) throw new NotFoundException("Academic year not found")
+      if (year.isClosed) {
+        throw new BadRequestException(`Academic year "${year.label}" is closed (read-only).`)
+      }
     }
     return this.prisma.classGroup.update({
       where: { id: classId },

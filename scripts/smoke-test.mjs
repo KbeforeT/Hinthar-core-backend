@@ -55,6 +55,7 @@ async function cleanupSmokeAccounts() {
   })
   const ids = users.map((u) => u.id)
   if (ids.length > 0) {
+    await prisma.refreshToken.deleteMany({ where: { staffUserId: { in: ids } } })
     await prisma.loginOtp.deleteMany({ where: { staffUserId: { in: ids } } })
     await prisma.staffUser.deleteMany({ where: { id: { in: ids } } })
   }

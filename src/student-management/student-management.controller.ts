@@ -1,11 +1,11 @@
-﻿import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from "@nestjs/common"
+﻿import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common"
 import { ApiTags } from "@nestjs/swagger"
 import { StaffRole } from "@prisma/client"
 import { Roles } from "../common/decorators/roles.decorator"
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../common/guards/roles.guard"
 import { ScopeGuard } from "../common/guards/scope.guard"
-import { CreateStudentDto, ToggleFreezeStudentDto } from "./dto/create-student.dto"
+import { CreateStudentDto, ToggleFreezeStudentDto, ToggleInactiveStudentDto } from "./dto/create-student.dto"
 import { StudentManagementService } from "./student-management.service"
 
 @ApiTags("student-management")
@@ -70,8 +70,33 @@ export class StudentManagementController {
   }
 
   @Patch(":id/freeze")
-  setFrozen(@Param("id", ParseIntPipe) id: number, @Body() dto: ToggleFreezeStudentDto) {
-    return this.service.setFrozen(id, dto.isFrozen)
+  setFrozen(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: ToggleFreezeStudentDto,
+    @Req() req: { user?: { email?: string } },
+  ) {
+    return this.service.setFrozen(id, dto, req.user?.email)
+  }
+
+  @Patch(":id/inactive")
+  @Roles(StaffRole.ADMIN)
+  setInactive(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: ToggleInactiveStudentDto,
+    @Req()
+    req: {
+      ip?: string
+      user?: { userId?: number; email?: string; role?: string; campusId?: string | null }
+      scope?: { campusId?: string | null }
+    },
+  ) {
+    return this.service.setInactive(id, dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
+      ip: req?.ip ?? null,
+    })
   }
 
   @Delete(":id")

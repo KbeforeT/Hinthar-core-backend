@@ -4,6 +4,22 @@ import { assertCampusAccess, resolveCreateCampusId, type RequestScope } from "..
 import { toLocalDateString } from "../common/utils/date.util"
 import { PrismaService } from "../prisma/prisma.service"
 
+/**
+ * Returns the exact UTC [start, end) instant range for a Yangon (+06:30) calendar month YYYY-MM.
+ */
+export function yangonMonthUtcRange(month: string): { start: Date; end: Date } {
+  const [yStr, mStr] = month.split("-")
+  const year = Number(yStr)
+  const mon = Number(mStr)
+  const nextYear = mon === 12 ? year + 1 : year
+  const nextMon = mon === 12 ? 1 : mon + 1
+  const nextMonth = `${nextYear}-${String(nextMon).padStart(2, "0")}`
+  return {
+    start: new Date(`${month}-01T00:00:00+06:30`),
+    end: new Date(`${nextMonth}-01T00:00:00+06:30`),
+  }
+}
+
 @Injectable()
 export class FinanceService {
   constructor(private readonly prisma: PrismaService) {}
@@ -89,6 +105,9 @@ export class FinanceService {
   ) {
     const student = await this.prisma.student.findUnique({ where: { id: Number(dto.studentId) } })
     if (!student || student.deletedAt) throw new NotFoundException("Student not found.")
+    if ((student.accountStatus || "").toUpperCase() === "INACTIVE") {
+      throw new BadRequestException("Cannot create new invoices for an Inactive student (left school).")
+    }
     assertCampusAccess(scope, student.campusId)
 
     const totalMmk = Math.round(Number(dto.totalMmk || 0))
@@ -274,9 +293,7 @@ export class FinanceService {
   }
 
   async getMonthlySummary(month: string, campusId?: string) {
-    const start = new Date(`${month}-01T00:00:00.000Z`)
-    const end = new Date(start)
-    end.setUTCMonth(end.getUTCMonth() + 1)
+    const { start, end } = yangonMonthUtcRange(month)
 
     const [invoices, allOpenInvoices, payments, expenses, payrollLocks] = await Promise.all([
       this.prisma.studentInvoice.findMany({

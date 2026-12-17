@@ -1,4 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import {
+  assertClassAcademicYearOpen,
+  assertSessionAcademicYearOpen,
+} from "../common/utils/academic-year-lock.util"
 import { schoolDate } from "../common/utils/date.util"
 import { PrismaService } from "../prisma/prisma.service"
 import { CreateTeacherCoverSessionDto, UpdateSessionDto } from "./dto/academics.dto"
@@ -397,6 +401,7 @@ export class AcademicsTeacherSessionsService {
     if (dto.startTime >= dto.endTime) {
       throw new BadRequestException("End time must be after start time.")
     }
+    await assertClassAcademicYearOpen(this.prisma, classId)
     const [cohort, teacher] = await Promise.all([
       this.prisma.classGroup.findUnique({ where: { id: classId } }),
       this.prisma.teacher.findUnique({ where: { id: teacherId } }),
@@ -471,6 +476,7 @@ export class AcademicsTeacherSessionsService {
       include: { teacherSessionAttendance: true },
     })
     if (!existing) throw new NotFoundException("Session not found")
+    await assertSessionAcademicYearOpen(this.prisma, sessionId)
 
     const nextDate = dto.date ?? existing.date
     const nextStart = dto.startTime ?? existing.startTime
@@ -551,6 +557,7 @@ export class AcademicsTeacherSessionsService {
       include: { _count: { select: { studentSessionAttendances: true } } },
     })
     if (!existing) throw new NotFoundException("Session not found")
+    await assertSessionAcademicYearOpen(this.prisma, sessionId)
 
     if (existing._count.studentSessionAttendances > 0) {
       await this.prisma.teacherSessionAttendance.updateMany({

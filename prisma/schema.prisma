@@ -28,9 +28,11 @@ model StaffUser {
   role         StaffRole @default(ADMIN)
   campusId     String?
   campus       Campus?   @relation(fields: [campusId], references: [id], onDelete: SetNull)
-  isActive      Boolean        @default(true)
-  tokenVersion  Int            @default(1)
-  refreshTokens RefreshToken[]
+  isActive        Boolean        @default(true)
+  tokenVersion    Int            @default(1)
+  inviteTokenHash String?        @unique
+  inviteExpiresAt DateTime?
+  refreshTokens   RefreshToken[]
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
 }
@@ -62,6 +64,7 @@ model AcademicLevel {
   exams              Exam[]
   feeStructures      FeeStructure[]
   announcements      Announcement[]
+  teacherLevelRates  TeacherLevelRate[]
   createdAt          DateTime     @default(now())
 }
 
@@ -136,6 +139,7 @@ model ClassGroup {
   id             String            @id @default(cuid())
   classCode      String            @unique
   title          String
+  sortOrder      Int               @default(0)
   room           String?
   deliveryMode   DeliveryMode      @default(IN_PERSON)
   campusId       String?
@@ -156,6 +160,9 @@ model ClassGroup {
   exams              Exam[]
   announcements      Announcement[]
   deletedAt          DateTime?
+
+  @@index([academicYearId])
+  @@index([academicYearId, levelId])
 }
 
 model Student {
@@ -164,6 +171,8 @@ model Student {
   name                      String
   phone                     String?
   email                     String?                    @unique
+  address                   String?
+  remark                    String?
   dateOfBirth               String?
   enrollmentDate            String?
   guardianContact           String?
@@ -183,6 +192,9 @@ model Student {
   isTokenActive             Boolean                    @default(true)
   isFrozen                  Boolean                    @default(false)
   accountStatus             String                     @default("ACTIVE")
+  statusChangedAt           DateTime?
+  statusReason              String?
+  statusChangedBy           String?
   courseId                  String?
   course                    Course?                    @relation("PrimaryCourse", fields: [courseId], references: [id], onDelete: SetNull)
   courses                   Course[]                   @relation("StudentCourses")
@@ -197,6 +209,7 @@ model Student {
   studentSessionAttendances StudentSessionAttendance[]
   studentEnrollments        StudentEnrollment[]
   subjectEnrollments        StudentSubjectEnrollment[]
+  enrollmentSnapshots       EnrollmentSnapshot[]
   invoices                  StudentInvoice[]
   examMarks                 ExamMark[]
   notifications             Notification[]
@@ -231,29 +244,45 @@ model ClassEnrollment {
 }
 
 model StudentEnrollment {
-  id             String         @id @default(cuid())
-  studentId      Int
-  academicYearId String
-  campusId       String?
-  levelId        String?
-  classId        String?
-  majorId        String?
-  className      String?
-  status         String         @default("ACTIVE")
-  enrolledAt     DateTime       @default(now())
-  promotedFromId String?
-  notes          String?
-  deletedAt      DateTime?
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  student        Student        @relation(fields: [studentId], references: [id], onDelete: Restrict)
-  academicYear   AcademicYear   @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
-  campus         Campus?        @relation(fields: [campusId], references: [id], onDelete: SetNull)
-  level          AcademicLevel? @relation(fields: [levelId], references: [id], onDelete: SetNull)
-  classGroup     ClassGroup?    @relation(fields: [classId], references: [id], onDelete: SetNull)
-  major          Major?         @relation(fields: [majorId], references: [id], onDelete: SetNull)
+  id                 String                     @id @default(cuid())
+  studentId          Int
+  academicYearId     String
+  campusId           String?
+  levelId            String?
+  classId            String?
+  majorId            String?
+  className          String?
+  seatNo             Int?
+  remark             String?
+  status             String                     @default("ACTIVE")
+  leftAt             String?
+  leftReason         String?
+  leftRecordedBy     String?
+  leftNote           String?
+  leftDateEstimated  Boolean                    @default(false)
+  inactiveAt         String?
+  inactiveReason     String?
+  statusChangedAt    DateTime?
+  statusChangedBy    String?
+  enrolledAt         DateTime                   @default(now())
+  promotedFromId     String?
+  notes              String?
+  deletedAt          DateTime?
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
+  student            Student                    @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  academicYear       AcademicYear               @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  campus             Campus?                    @relation(fields: [campusId], references: [id], onDelete: SetNull)
+  level              AcademicLevel?             @relation(fields: [levelId], references: [id], onDelete: SetNull)
+  classGroup         ClassGroup?                @relation(fields: [classId], references: [id], onDelete: SetNull)
+  major              Major?                     @relation(fields: [majorId], references: [id], onDelete: SetNull)
+  subjectEnrollments StudentSubjectEnrollment[]
+  snapshot           EnrollmentSnapshot?
 
   @@unique([studentId, academicYearId])
+  @@index([studentId])
+  @@index([academicYearId])
+  @@index([classId])
   @@index([academicYearId, classId])
 }
 
@@ -278,6 +307,21 @@ model Teacher {
   notifications             Notification[]
   pushTokens                DevicePushToken[]
   campus                    Campus?                    @relation(fields: [campusId], references: [id], onDelete: SetNull)
+  levelRates                TeacherLevelRate[]
+}
+
+model TeacherLevelRate {
+  id         String        @id @default(cuid())
+  teacherId  String
+  levelId    String
+  hourlyRate Int
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  teacher    Teacher       @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  level      AcademicLevel @relation(fields: [levelId], references: [id], onDelete: Restrict)
+
+  @@unique([teacherId, levelId])
+  @@index([levelId])
 }
 
 model ClassSchedule {
@@ -307,6 +351,9 @@ model ClassSchedule {
   course         Course?           @relation("ScheduleCourse", fields: [courseId], references: [id], onDelete: SetNull)
   campusId       String?
   campus         Campus?           @relation(fields: [campusId], references: [id], onDelete: SetNull)
+
+  @@index([classId])
+  @@index([courseId])
 }
 
 model ScheduleSession {
@@ -330,6 +377,9 @@ model ScheduleSession {
   teacherSessionAttendance  TeacherSessionAttendance?
 
   @@unique([scheduleId, date])
+  @@index([date])
+  @@index([teacherId, date])
+  @@index([actualTeacherId, date])
 }
 
 model TeacherAttendance {
@@ -413,24 +463,27 @@ model DailyArchive {
 }
 
 model AcademicYear {
-  id          String       @id @default(cuid())
-  label       String       @unique
-  batchSeries String?
-  startDate   String
-  endDate     String
-  isCurrent   Boolean      @default(false)
-  isClosed    Boolean      @default(false)
-  closedAt    DateTime?
-  terms       Term[]
-  classes     ClassGroup[]
-  students           Student[]
-  studentEnrollments StudentEnrollment[]
-  subjectEnrollments StudentSubjectEnrollment[]
-  gradeSystems       GradeSystem[]
-  exams              Exam[]
-  feeStructures      FeeStructure[]
-  invoices           StudentInvoice[]
-  createdAt          DateTime                   @default(now())
+  id                  String                     @id @default(cuid())
+  label               String                     @unique
+  batchSeries         String?
+  startDate           String
+  endDate             String
+  isCurrent           Boolean                    @default(false)
+  isClosed            Boolean                    @default(false)
+  closedAt            DateTime?
+  closedBy            String?
+  closeReason         String?
+  terms               Term[]
+  classes             ClassGroup[]
+  students            Student[]
+  studentEnrollments  StudentEnrollment[]
+  subjectEnrollments  StudentSubjectEnrollment[]
+  enrollmentSnapshots EnrollmentSnapshot[]
+  gradeSystems        GradeSystem[]
+  exams               Exam[]
+  feeStructures       FeeStructure[]
+  invoices            StudentInvoice[]
+  createdAt           DateTime                   @default(now())
 }
 
 model Term {
@@ -446,27 +499,67 @@ model Term {
 }
 
 model StudentSubjectEnrollment {
-  id             String       @id @default(cuid())
+  id             String            @id @default(cuid())
+  enrollmentId   String
   studentId      Int
   courseId       String
   classId        String?
   academicYearId String
   campusId       String?
-  effectiveFrom  DateTime     @db.Date
-  effectiveTo    DateTime?    @db.Date
-  status         String       @default("ACTIVE")
+  effectiveFrom  DateTime          @db.Date
+  effectiveTo    DateTime?         @db.Date
+  status         String            @default("ACTIVE")
   changedBy      String?
   reason         String?
   deletedAt      DateTime?
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-  student        Student      @relation(fields: [studentId], references: [id], onDelete: Restrict)
-  course         Course       @relation(fields: [courseId], references: [id], onDelete: Restrict)
-  classGroup     ClassGroup?  @relation(fields: [classId], references: [id], onDelete: SetNull)
-  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
-  campus         Campus?      @relation(fields: [campusId], references: [id], onDelete: SetNull)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  enrollment     StudentEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  student        Student           @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  course         Course            @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  classGroup     ClassGroup?       @relation(fields: [classId], references: [id], onDelete: SetNull)
+  academicYear   AcademicYear      @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  campus         Campus?           @relation(fields: [campusId], references: [id], onDelete: SetNull)
 
+  @@index([enrollmentId, effectiveTo])
+  @@index([courseId])
   @@index([studentId, courseId, effectiveFrom])
+  @@index([academicYearId, classId])
+}
+
+model EnrollmentSnapshot {
+  id                 String            @id @default(cuid())
+  academicYearId     String
+  enrollmentId       String            @unique
+  studentId          Int
+  studentCode        String
+  studentName        String
+  classId            String?
+  classCode          String?
+  classTitle         String?
+  classSortOrder     Int               @default(0)
+  seatNo             Int?
+  finalSubjectsJson  Json
+  subjectHistoryJson Json
+  status             String
+  statusChangedAt    DateTime?
+  statusReason       String?
+  statusChangedBy    String?
+  address            String?
+  remark             String?
+  guardianName       String?
+  guardianPhone      String?
+  sha256Hash         String
+  snapshottedAt      DateTime          @default(now())
+  snapshottedBy      String
+  academicYear       AcademicYear      @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  enrollment         StudentEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  student            Student           @relation(fields: [studentId], references: [id], onDelete: Restrict)
+
+  @@unique([studentId, academicYearId])
+  @@index([studentId])
+  @@index([academicYearId])
+  @@index([classId])
   @@index([academicYearId, classId])
 }
 
@@ -518,6 +611,8 @@ model TeacherSessionAttendance {
   session       ScheduleSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
   teacher       Teacher         @relation(fields: [teacherId], references: [id], onDelete: Restrict)
   importBatch   ImportBatch?    @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
+
+  @@index([teacherId])
 }
 
 model CardCover {
@@ -840,4 +935,40 @@ model StudentNotice {
   @@index([studentId, createdAt])
   @@index([campusId, status, createdAt])
   @@index([deletedAt, status, createdAt])
+}
+
+model ReportSnapshot {
+  id             String   @id @default(cuid())
+  type           String
+  academicYearId String?
+  entityId       String
+  title          String
+  payloadJson    Json
+  sha256Hash     String
+  issuedBy       String
+  issuedAt       DateTime @default(now())
+
+  @@index([academicYearId, type, issuedAt])
+  @@index([entityId, issuedAt])
+}
+
+model PeriodRecord {
+  id             String    @id @default(cuid())
+  subjectType    String    // STUDENT | TEACHER | SCHOOL
+  subjectId      String
+  periodType     String    // MONTH | YEAR
+  periodKey      String    // "2026-12" | "2025-2026"
+  academicYearId String?
+  campusId       String?
+  payloadJson    Json
+  rowCount       Int
+  hash           String    // sha256 of canonical sorted-key JSON
+  generatedAt    DateTime  @default(now())
+  sealedAt       DateTime?
+  sealVersion    Int       @default(0)
+  docNo          String?   @unique
+
+  @@unique([subjectType, subjectId, periodType, periodKey])
+  @@index([periodKey, subjectType])
+  @@index([academicYearId, periodType, periodKey])
 }

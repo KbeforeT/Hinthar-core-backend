@@ -13,11 +13,7 @@ export const MONTH_NAMES = [
   "December",
 ]
 
-export function lastDayOfMonth(yyyyMm: string): string {
-  const [y, m] = yyyyMm.split("-").map(Number)
-  const d = new Date(Date.UTC(y, m, 0))
-  return `${y}-${String(m).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`
-}
+export { lastDayOfMonth } from "../common/utils/month.util"
 
 export function isScheduleEffectiveOnDate(
   slot: { effectiveFrom?: string | null; effectiveTo?: string | null; isActive?: boolean },
@@ -77,22 +73,12 @@ export function enumerateMonths(startDate: string, endDate: string, extraDates: 
   return [...set].sort().map((value) => ({ value, label: formatMonthLabel(value) }))
 }
 
-export function toMinutes(hhmm: string): number {
-  const [h, m] = hhmm.split(":").map(Number)
-  return h * 60 + m
-}
-
-export function formatExactDuration(minutes: number): string {
-  const m = Math.max(0, Math.round(minutes))
-  const h = Math.floor(m / 60)
-  const rem = m % 60
-  if (h > 0 && rem > 0) return `${h}h ${rem}m`
-  if (h > 0) return `${h}h`
-  return `${rem}m`
-}
+export { toMinutes, formatExactDuration } from "../common/utils/duration.util"
 
 export function statusToScore(status: string): number {
-  if (status === "PRESENT" || status === "SUBSTITUTED") return 1
+  // SUBSTITUTE is the normalised spelling used by the shared teaching-hours
+  // calculator; SUBSTITUTED is the raw attendance value. Both count as present.
+  if (status === "PRESENT" || status === "SUBSTITUTED" || status === "SUBSTITUTE") return 1
   if (status === "LEAVE" || status === "EXCUSED" || status === "LATE") return 0.5
   return 0
 }

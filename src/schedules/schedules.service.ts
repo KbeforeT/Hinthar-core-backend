@@ -5,6 +5,7 @@ import {
   parseOptionalPagination,
   type PaginationQuery,
 } from "../common/pagination"
+import { assertClassAcademicYearOpen } from "../common/utils/academic-year-lock.util"
 import { CreateScheduleDto } from "./dto/create-schedule.dto"
 import { SchedulesSessionsService } from "./schedules-sessions.service"
 import { SchedulesVersioningService } from "./schedules-versioning.service"
@@ -125,6 +126,9 @@ export class SchedulesService {
     let classGroup = await this.prisma.classGroup.findFirst({
       where: { title: { equals: className, mode: "insensitive" } },
     })
+    if (classGroup) {
+      await assertClassAcademicYearOpen(this.prisma, classGroup.id)
+    }
     if (!classGroup) {
       const code = "CLS-" + Math.random().toString(36).substring(2, 7).toUpperCase()
       classGroup = await this.prisma.classGroup.create({

@@ -1,5 +1,5 @@
 ﻿import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger"
-import { IsArray, IsBoolean, IsEmail, IsNotEmpty, IsOptional, IsString } from "class-validator"
+import { IsArray, IsBoolean, IsEmail, IsNotEmpty, IsOptional, IsString, Matches } from "class-validator"
 
 export class CreateStudentDto {
   @ApiPropertyOptional({ example: "HTS-001" })
@@ -21,6 +21,16 @@ export class CreateStudentDto {
   @IsOptional()
   @IsEmail()
   email?: string
+
+  @ApiPropertyOptional({ example: "No. 12, Pyay Road, Yangon" })
+  @IsOptional()
+  @IsString()
+  address?: string
+
+  @ApiPropertyOptional({ example: "Scholarship recipient" })
+  @IsOptional()
+  @IsString()
+  remark?: string
 
   @ApiPropertyOptional({ example: "2009-05-14" })
   @IsOptional()
@@ -105,6 +115,40 @@ export class CreateStudentDto {
 }
 
 export class ToggleFreezeStudentDto {
+  @ApiProperty({ example: true })
   @IsBoolean()
-  isFrozen: boolean
+  isFrozen!: boolean
+
+  @ApiPropertyOptional({ example: "2026-03-10", description: "Last active day (inclusive)." })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "leftAt must be in YYYY-MM-DD format" })
+  leftAt?: string
+
+  @ApiPropertyOptional({ example: "Family relocated" })
+  @IsOptional()
+  @IsString()
+  leftReason?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  leftNote?: string
+}
+
+export class ToggleInactiveStudentDto {
+  @ApiProperty({ example: true })
+  @IsBoolean()
+  isInactive!: boolean
+
+  @ApiPropertyOptional({ example: "2026-12-16" })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "date must be in YYYY-MM-DD format" })
+  date?: string
+
+  @ApiProperty({ example: "Transferred to another school" })
+  @IsString()
+  @IsNotEmpty()
+  reason!: string
 }

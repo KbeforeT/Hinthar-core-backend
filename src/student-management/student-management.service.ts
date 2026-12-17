@@ -1,7 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common"
 import { randomUUID } from "crypto"
 import * as QRCode from "qrcode"
+import { AuditService } from "../audit/audit.service"
 import { PrismaService } from "../prisma/prisma.service"
+import { setStudentFrozen } from "../common/utils/student-freeze.util"
+import { setStudentInactive } from "../common/utils/student-inactive.util"
+import { schoolDate } from "../common/utils/date.util"
 import {
   buildPaginatedResponse,
   parseOptionalPagination,
@@ -36,7 +40,10 @@ const STUDENT_INCLUDE = {
 
 @Injectable()
 export class StudentManagementService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService?: AuditService,
+  ) {}
 
   async findAll(query: PaginationQuery = {}) {
     const q = query.q?.trim()
@@ -217,6 +224,8 @@ export class StudentManagementService {
         name: dto.name.trim(),
         phone: dto.phone?.trim() || null,
         email,
+        address: dto.address?.trim() || null,
+        remark: dto.remark?.trim() || null,
         dateOfBirth: dto.dateOfBirth?.trim() || null,
         enrollmentDate: dto.enrollmentDate?.trim() || null,
         guardianContact: syncedGuardianContact,
@@ -246,7 +255,7 @@ export class StudentManagementService {
       })
     }
 
-    await this.syncStudentEnrollment(student.id, matchedClass?.id || null)
+    await this.syncStudentEnrollment(student.id, matchedClass?.id || null, allCourseIds)
 
     return this.prisma.student.findUnique({
       where: { id: student.id },
@@ -388,6 +397,16 @@ export class StudentManagementService {
         ? await this.resolveAcademicYear(matchedClass.academicYearId, existing.academicYear, null)
         : null
 
+    if (resolvedNextYear?.academicYearId && resolvedNextYear.academicYearId !== existing.academicYearId) {
+      const targetYr = await this.prisma.academicYear.findUnique({
+        where: { id: resolvedNextYear.academicYearId },
+        select: { isClosed: true, label: true },
+      })
+      if (targetYr?.isClosed) {
+        throw new BadRequestException(`Academic year "${targetYr.label}" is closed and strictly read-only.`)
+      }
+    }
+
     const updated = await this.prisma.student.update({
       where: { id },
       data: {
@@ -402,6 +421,12 @@ export class StudentManagementService {
           : {}),
         ...("phone" in (body || {})
           ? { phone: typeof body.phone === "string" && body.phone.trim() ? body.phone.trim() : null }
+          : {}),
+        ...("address" in (body || {})
+          ? { address: typeof body.address === "string" && body.address.trim() ? body.address.trim() : null }
+          : {}),
+        ...("remark" in (body || {})
+          ? { remark: typeof body.remark === "string" && body.remark.trim() ? body.remark.trim() : null }
           : {}),
         ...("dateOfBirth" in (body || {})
           ? {
@@ -469,10 +494,11 @@ export class StudentManagementService {
             }
           : {}),
         ...(typeof body?.isFrozen === "boolean"
-          ? {
-              isFrozen: body.isFrozen,
-              accountStatus: body.isFrozen ? "FROZEN" : "ACTIVE",
-            }
+          ? (() => {
+              throw new BadRequestException(
+                "Use PATCH /student-management/:id/freeze to freeze or unfreeze a student.",
+              )
+            })()
           : {}),
         ...(typeof body?.isTokenActive === "boolean"
           ? { isTokenActive: body.isTokenActive }
@@ -481,7 +507,7 @@ export class StudentManagementService {
       include: STUDENT_INCLUDE,
     })
 
-    await this.syncStudentEnrollment(id, matchedClass?.id || null)
+    await this.syncStudentEnrollment(id, matchedClass?.id || null, nextCourseIds)
 
     if (hasClassChange) {
       await this.prisma.classEnrollment.deleteMany({
@@ -531,7 +557,11 @@ export class StudentManagementService {
     return { academicYearId: null, academicYear: null }
   }
 
-  private async syncStudentEnrollment(studentId: number, explicitClassId?: string | null) {
+  private async syncStudentEnrollment(
+    studentId: number,
+    explicitClassId?: string | null,
+    explicitCourseIds?: string[],
+  ) {
     const st = await this.prisma.student.findUnique({
       where: { id: studentId },
       select: {
@@ -541,10 +571,17 @@ export class StudentManagementService {
         levelId: true,
         majorId: true,
         className: true,
-        isFrozen: true,
+        remark: true,
       },
     })
     if (!st?.academicYearId) return
+
+    const year = await this.prisma.academicYear.findUnique({
+      where: { id: st.academicYearId },
+      select: { id: true, isClosed: true, startDate: true },
+    })
+    // Never mutate an archived/closed academic year's enrollment!
+    if (!year || year.isClosed) return
 
     const classMatch = explicitClassId
       ? await this.prisma.classGroup.findUnique({ where: { id: explicitClassId }, select: { id: true, title: true } })
@@ -560,7 +597,7 @@ export class StudentManagementService {
           })
         : null
 
-    await this.prisma.studentEnrollment.upsert({
+    const enrollment = await this.prisma.studentEnrollment.upsert({
       where: {
         studentId_academicYearId: {
           studentId: st.id,
@@ -573,7 +610,7 @@ export class StudentManagementService {
         classId: classMatch?.id || null,
         majorId: st.majorId || null,
         className: st.className || classMatch?.title || null,
-        status: st.isFrozen ? "FROZEN" : "ACTIVE",
+        ...(st.remark !== null ? { remark: st.remark } : {}),
         deletedAt: null,
       },
       create: {
@@ -584,9 +621,52 @@ export class StudentManagementService {
         classId: classMatch?.id || null,
         majorId: st.majorId || null,
         className: st.className || classMatch?.title || null,
-        status: st.isFrozen ? "FROZEN" : "ACTIVE",
+        remark: st.remark || null,
+        status: "ACTIVE",
       },
     })
+
+    if (Array.isArray(explicitCourseIds)) {
+      const todayDate = new Date(`${schoolDate()}T00:00:00Z`)
+      const activeSubjects = await this.prisma.studentSubjectEnrollment.findMany({
+        where: { enrollmentId: enrollment.id, effectiveTo: null, deletedAt: null },
+      })
+      const activeSet = new Set(activeSubjects.map((r) => r.courseId))
+      const desiredSet = new Set(explicitCourseIds)
+
+      for (const row of activeSubjects) {
+        if (!desiredSet.has(row.courseId)) {
+          await this.prisma.studentSubjectEnrollment.update({
+            where: { id: row.id },
+            data: {
+              effectiveTo: todayDate,
+              status: "DROPPED",
+              changedBy: "directory",
+              reason: "Updated from Student Directory",
+            },
+          })
+        }
+      }
+      for (const cid of explicitCourseIds) {
+        if (!activeSet.has(cid)) {
+          await this.prisma.studentSubjectEnrollment.create({
+            data: {
+              enrollmentId: enrollment.id,
+              studentId: st.id,
+              courseId: cid,
+              classId: classMatch?.id ?? null,
+              academicYearId: st.academicYearId,
+              campusId: st.campusId || null,
+              effectiveFrom: todayDate,
+              effectiveTo: null,
+              status: "ACTIVE",
+              changedBy: "directory",
+              reason: "Assigned from Student Directory",
+            },
+          })
+        }
+      }
+    }
   }
 
   async promoteStudents(dto: {
@@ -617,15 +697,29 @@ export class StudentManagementService {
 
     const results = await this.prisma.$transaction(async (tx) => {
       let promotedCount = 0
+      let skippedFrozen = 0
+      let skippedInactive = 0
       for (const studentId of ids) {
         const student = await tx.student.findUnique({ where: { id: studentId } })
         if (!student || student.deletedAt) continue
+        // A frozen student left that academic year; they are not promoted. If they
+        // return later they get a new ACTIVE enrollment (record-and-seal-design.md).
+        if (student.isFrozen) {
+          skippedFrozen++
+          continue
+        }
+        if ((student.accountStatus || "").toUpperCase() === "INACTIVE") {
+          skippedInactive++
+          continue
+        }
 
+        // Only update open years' enrollments; closed years are strictly immutable.
         await tx.studentEnrollment.updateMany({
           where: {
             studentId,
             academicYearId: { not: targetYear.id },
             status: "ACTIVE",
+            academicYear: { isClosed: false },
           },
           data: { status: "PROMOTED" },
         })
@@ -648,7 +742,7 @@ export class StudentManagementService {
             classId: targetClass?.id || null,
             majorId: nextMajorId,
             className: nextClassName,
-            status: student.isFrozen ? "FROZEN" : "ACTIVE",
+            status: "ACTIVE",
             notes: dto.notes?.trim() || null,
             deletedAt: null,
           },
@@ -660,7 +754,7 @@ export class StudentManagementService {
             classId: targetClass?.id || null,
             majorId: nextMajorId,
             className: nextClassName,
-            status: student.isFrozen ? "FROZEN" : "ACTIVE",
+            status: "ACTIVE",
             notes: dto.notes?.trim() || null,
           },
         })
@@ -691,32 +785,67 @@ export class StudentManagementService {
 
         promotedCount++
       }
-      return { promotedCount, targetAcademicYear: targetYear.label }
+      return { promotedCount, skippedFrozen, skippedInactive, targetAcademicYear: targetYear.label }
     })
 
     return results
   }
 
-  async setFrozen(id: number, isFrozen: boolean) {
-    const updated = await this.prisma.student.update({
+  async setFrozen(
+    id: number,
+    dto: { isFrozen: boolean; leftAt?: string; leftReason?: string; leftNote?: string },
+    actorEmail?: string,
+  ) {
+    await setStudentFrozen(this.prisma, {
+      studentId: id,
+      isFrozen: dto.isFrozen,
+      leftAt: dto.leftAt,
+      leftReason: dto.leftReason,
+      leftNote: dto.leftNote,
+      actorEmail,
+    })
+
+    return this.prisma.student.findUniqueOrThrow({
       where: { id },
-      data: {
-        isFrozen,
-        accountStatus: isFrozen ? "FROZEN" : "ACTIVE",
-      },
       include: STUDENT_INCLUDE,
     })
-    if (updated.academicYearId) {
-      await this.prisma.studentEnrollment.updateMany({
-        where: { studentId: id, academicYearId: updated.academicYearId },
-        data: { status: isFrozen ? "FROZEN" : "ACTIVE" },
-      })
-    }
-    return updated
   }
 
-  remove(id: number) {
-    return this.prisma.student.update({
+  async setInactive(
+    id: number,
+    dto: { isInactive: boolean; date?: string; reason: string },
+    actor?: {
+      actorId?: number | null
+      actorEmail?: string | null
+      actorRole?: string | null
+      campusId?: string | null
+      ip?: string | null
+    },
+  ) {
+    await setStudentInactive(
+      this.prisma,
+      {
+        studentId: id,
+        isInactive: dto.isInactive,
+        date: dto.date,
+        reason: dto.reason,
+        actorId: actor?.actorId ?? null,
+        actorEmail: actor?.actorEmail ?? null,
+        actorRole: actor?.actorRole ?? null,
+        campusId: actor?.campusId ?? null,
+        ip: actor?.ip ?? null,
+      },
+      this.auditService ?? null,
+    )
+
+    return this.prisma.student.findUniqueOrThrow({
+      where: { id },
+      include: STUDENT_INCLUDE,
+    })
+  }
+
+  async remove(id: number) {
+    const student = await this.prisma.student.update({
       where: { id },
       data: {
         deletedAt: new Date(),
@@ -726,5 +855,25 @@ export class StudentManagementService {
       },
       include: STUDENT_INCLUDE,
     })
+
+    // Keep the per-year record truthful (only if the year is still open).
+    if (student.academicYearId) {
+      await this.prisma.studentEnrollment.updateMany({
+        where: {
+          studentId: id,
+          academicYearId: student.academicYearId,
+          academicYear: { isClosed: false },
+        },
+        data: {
+          status: "FROZEN",
+          leftAt: schoolDate(),
+          leftReason: "(student record deleted)",
+          leftRecordedBy: "system",
+          leftDateEstimated: false,
+        },
+      })
+    }
+
+    return student
   }
 }

@@ -229,3 +229,73 @@ export class WorkflowMonthSaveDto {
   @Type(() => WorkflowMonthSessionDto)
   sessions!: WorkflowMonthSessionDto[]
 }
+
+export class CloseAcademicYearDto {
+  @IsOptional()
+  @IsBoolean()
+  confirmEarlyClose?: boolean
+
+  @IsOptional()
+  @IsString()
+  closeReason?: string
+}
+
+export class UpdateEnrollmentSheetRowDto {
+  @IsOptional()
+  @IsString()
+  classId?: string | null
+
+  @IsOptional()
+  @IsString()
+  address?: string | null
+
+  @IsOptional()
+  @IsString()
+  remark?: string | null
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  seatNo?: number | null
+}
+
+export class UpdateEnrollmentSubjectsDto {
+  @IsArray()
+  @IsString({ each: true })
+  courseIds!: string[]
+
+  @IsOptional()
+  @Matches(DATE_RE, { message: "effectiveDate must be YYYY-MM-DD" })
+  effectiveDate?: string
+
+  @IsOptional()
+  @IsString()
+  reason?: string
+}
+
+export class ImportStudentSheetDto {
+  @IsOptional()
+  @IsString()
+  fileName?: string
+
+  @IsOptional()
+  @IsString()
+  fileBase64?: string
+
+  @IsOptional()
+  @IsString()
+  csvText?: string
+
+  @IsOptional()
+  @IsString()
+  defaultClassName?: string
+
+  @IsOptional()
+  @IsString()
+  codePrefix?: string
+
+  @IsOptional()
+  @IsBoolean()
+  dryRun?: boolean
+}

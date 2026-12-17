@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import { assertSessionAcademicYearOpen } from "../common/utils/academic-year-lock.util"
 import { PrismaService } from "../prisma/prisma.service"
 import {
   CreateSubjectSessionDto,
@@ -29,21 +30,50 @@ export class AcademicsCohortsService {
   }
 
   // ---- Mixed-major cohort & subject helpers ----
-  async getCohortStudents(classId: string) {
+  async getCohortStudents(classId: string, onDate?: string) {
     const classGroup = await this.prisma.classGroup.findUnique({ where: { id: classId } })
     if (!classGroup) throw new NotFoundException("Cohort not found")
+
+    const currentRoster = {
+      isFrozen: false,
+      accountStatus: { notIn: ["INACTIVE", "FROZEN"] },
+      OR: [
+        { enrollments: { some: { classId, status: "ENROLLED" } } },
+        {
+          enrollments: { none: {} },
+          className: { equals: classGroup.title, mode: "insensitive" as const },
+        },
+      ],
+    }
+
+    // On a given date, a student who left later (leftAt >= date or inactiveAt >= date) still belongs on
+    // the roster so attendance before the leave date can be viewed and corrected.
+    const leaversOnDate =
+      onDate && classGroup.academicYearId
+        ? await this.prisma.studentEnrollment.findMany({
+            where: {
+              classId,
+              academicYearId: classGroup.academicYearId,
+              deletedAt: null,
+              OR: [
+                { status: "FROZEN", leftAt: { gte: onDate } },
+                { status: "INACTIVE", inactiveAt: { gte: onDate } },
+              ],
+            },
+            select: { studentId: true },
+          })
+        : []
+
     return this.prisma.student.findMany({
-      where: {
-        isFrozen: false,
-        accountStatus: { notIn: ["INACTIVE", "FROZEN"] },
-        OR: [
-          { enrollments: { some: { classId, status: "ENROLLED" } } },
-          {
-            enrollments: { none: {} },
-            className: { equals: classGroup.title, mode: "insensitive" },
-          },
-        ],
-      },
+      where:
+        leaversOnDate.length > 0
+          ? {
+              OR: [
+                currentRoster,
+                { id: { in: leaversOnDate.map((row) => row.studentId) } },
+              ],
+            }
+          : currentRoster,
       include: {
         major: { include: { courses: true } },
         courses: true,
@@ -452,6 +482,7 @@ export class AcademicsCohortsService {
       include: { schedule: true },
     })
     if (!session) throw new NotFoundException("Session not found")
+    await assertSessionAcademicYearOpen(this.prisma, dto.sessionId)
     const cohortStudents = await this.getCohortStudents(session.schedule.classId)
     const allowed = new Set(cohortStudents.map((s) => s.id))
     const outsiders = dto.records.filter((r) => !allowed.has(r.studentId)).map((r) => r.studentId)

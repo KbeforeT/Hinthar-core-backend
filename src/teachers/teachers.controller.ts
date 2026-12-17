@@ -6,7 +6,7 @@ import { Roles } from "../common/decorators/roles.decorator"
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../common/guards/roles.guard"
 import { type RequestScope, ScopeGuard } from "../common/guards/scope.guard"
-import { CreateTeacherDto, UpdateTeacherDto } from "./dto/create-teacher.dto"
+import { CreateTeacherDto, UpdateTeacherDto, UpsertTeacherLevelRatesDto } from "./dto/create-teacher.dto"
 import { TeachersService } from "./teachers.service"
 
 @ApiTags("teachers")
@@ -17,6 +17,7 @@ export class TeachersController {
   constructor(private readonly teachersService: TeachersService) {}
 
   @Get()
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.FINANCE_ADMIN)
   findAll(
     @CurrentScope() scope?: RequestScope,
     @Query("campusId") campusId?: string,
@@ -48,6 +49,16 @@ export class TeachersController {
     @CurrentScope() scope?: RequestScope,
   ) {
     return this.teachersService.update(id, body, scope)
+  }
+
+  @Put(":id/level-rates")
+  @Roles(StaffRole.ADMIN, StaffRole.FINANCE_ADMIN, StaffRole.ACADEMIC_ADMIN)
+  upsertLevelRates(
+    @Param("id") id: string,
+    @Body() body: UpsertTeacherLevelRatesDto,
+    @CurrentScope() scope?: RequestScope,
+  ) {
+    return this.teachersService.upsertLevelRates(id, body, scope)
   }
 
   @Delete(":id")

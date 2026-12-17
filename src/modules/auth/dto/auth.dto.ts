@@ -37,6 +37,29 @@ export class CreateStaffDto {
   role?: StaffRole
 }
 
+export class InviteStaffDto {
+  @IsEmail()
+  email!: string
+
+  @IsString()
+  @MinLength(2)
+  name!: string
+
+  @IsOptional()
+  @IsEnum(StaffRole)
+  role?: StaffRole
+}
+
+export class AcceptStaffInviteDto {
+  @IsString()
+  @MinLength(16)
+  token!: string
+
+  @IsString()
+  @MinLength(10)
+  password!: string
+}
+
 export class CreateSuperAdminDto {
   @IsEmail()
   email!: string
