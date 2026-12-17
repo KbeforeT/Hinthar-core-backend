@@ -121,6 +121,13 @@ export class AcademicsService {
   ) {
     return this.bulkImport.importCourses(dto, actor)
   }
+
+  importStudents(
+    dto: Parameters<AcademicsBulkImportService["importStudents"]>[0],
+    actor: Parameters<AcademicsBulkImportService["importStudents"]>[1],
+  ) {
+    return this.bulkImport.importStudents(dto, actor)
+  }
   createTerm(yearId: string, dto: CreateTermDto) { return this.years.createTerm(yearId, dto) }
   updateTerm(termId: string, body: Parameters<AcademicsYearsService["updateTerm"]>[1]) {
     return this.years.updateTerm(termId, body)

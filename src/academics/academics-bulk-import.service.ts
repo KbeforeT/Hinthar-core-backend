@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import crypto from "crypto"
 import ExcelJS from "exceljs"
 import { AuditService } from "../audit/audit.service"
 import { assertAcademicYearOpen } from "../common/utils/academic-year-lock.util"
@@ -749,6 +750,206 @@ export class AcademicsBulkImportService {
       path: "/api/v1/academics/import/courses",
       action: "IMPORT_COURSES",
       entity: "Course",
+      ip: actor.ip ?? null,
+      payloadJson: JSON.stringify({ filename, ...counts }),
+    })
+
+    return { dryRun: false, counts, rows: previewRows }
+  }
+
+  async importStudents(dto: BulkImportInput, actor: BulkImportActor) {
+    const filename = dto.filename || dto.fileName || "students.csv"
+    const contentBase64 = dto.contentBase64 || dto.fileBase64 || ""
+    const tabs = await readWorkbookTabs(filename, contentBase64)
+    const dryRun = dto.dryRun !== false
+
+    const [existingStudents, classes, levels, years, courses] = await Promise.all([
+      this.prisma.student.findMany({
+        select: { id: true, uniqueCode: true, checkInToken: true },
+      }),
+      this.prisma.classGroup.findMany({
+        where: { deletedAt: null },
+        select: { id: true, classCode: true, title: true, levelId: true, academicYearId: true, academicYear: { select: { label: true } } },
+      }),
+      this.prisma.academicLevel.findMany({ select: { id: true, levelCode: true, title: true } }),
+      this.prisma.academicYear.findMany({ select: { id: true, label: true, isCurrent: true } }),
+      this.prisma.course.findMany({ where: { deletedAt: null }, select: { id: true, courseCode: true, title: true } }),
+    ])
+
+    const byCode = new Map(existingStudents.map((s) => [normKey(s.uniqueCode), s]))
+    const classMap = new Map<string, (typeof classes)[number]>()
+    for (const c of classes) {
+      classMap.set(normKey(c.title), c)
+      classMap.set(normKey(c.classCode), c)
+    }
+    const levelMap = new Map<string, string>()
+    for (const l of levels) {
+      levelMap.set(normKey(l.title), l.id)
+      levelMap.set(normKey(l.levelCode), l.id)
+    }
+    const yearMap = new Map(years.map((y) => [normKey(y.label), y]))
+    const courseMap = new Map<string, string>()
+    for (const c of courses) {
+      courseMap.set(normKey(c.title), c.id)
+      courseMap.set(normKey(c.courseCode), c.id)
+    }
+
+    const previewRows: Array<{
+      rowNumber: number
+      action: "CREATE" | "UPDATE" | "ERROR"
+      uniqueCode: string
+      fullName: string
+      className: string
+      levelTitle: string
+      academicYear: string
+      phone: string
+      email: string
+      address: string
+      remark: string
+      status: string
+      courseIds: string[]
+      errors: string[]
+    }> = []
+
+    const seenCodes = new Set<string>()
+
+    for (const tab of tabs) {
+      const hdr = findHeaderRow(tab.rows, ["name", "student"])
+      if (!hdr) continue
+      for (let r = hdr.idx + 1; r < tab.rows.length; r++) {
+        const row = tab.rows[r]
+        const uniqueCode = pickCol(row, hdr.cols, ["student id", "student code", "unique code", "code"]).toUpperCase()
+        const fullName = pickCol(row, hdr.cols, ["name", "full name", "student name"])
+        const className = pickCol(row, hdr.cols, ["class", "class name", "batch"])
+        const levelTitle = pickCol(row, hdr.cols, ["level", "education level"])
+        const academicYear = pickCol(row, hdr.cols, ["academic year", "year"])
+        const phone = pickCol(row, hdr.cols, ["phone", "mobile", "contact"])
+        const email = pickCol(row, hdr.cols, ["email"])
+        const address = pickCol(row, hdr.cols, ["address"])
+        const remark = pickCol(row, hdr.cols, ["remark", "notes"])
+        const statusRaw = pickCol(row, hdr.cols, ["status", "account status"]).toUpperCase()
+        const status = statusRaw === "INACTIVE" || statusRaw === "FROZEN" ? statusRaw : "ACTIVE"
+        const subjectsRaw = pickCol(row, hdr.cols, ["subjects", "courses"])
+
+        if (!uniqueCode && !fullName) continue
+
+        const errors: string[] = []
+        if (!uniqueCode) errors.push("Student ID is required.")
+        if (!fullName) errors.push("Student Name is required.")
+        if (uniqueCode && seenCodes.has(uniqueCode)) {
+          errors.push(`Duplicate Student ID ${uniqueCode} in file.`)
+        }
+        if (uniqueCode) seenCodes.add(uniqueCode)
+
+        const courseIds: string[] = []
+        if (subjectsRaw) {
+          for (const part of subjectsRaw.split(/[,;|]/)) {
+            const cid = courseMap.get(normKey(part))
+            if (cid && !courseIds.includes(cid)) courseIds.push(cid)
+          }
+        }
+
+        const action: "CREATE" | "UPDATE" | "ERROR" = errors.length
+          ? "ERROR"
+          : byCode.has(normKey(uniqueCode))
+            ? "UPDATE"
+            : "CREATE"
+
+        previewRows.push({
+          rowNumber: r + 1,
+          action,
+          uniqueCode,
+          fullName,
+          className,
+          levelTitle,
+          academicYear,
+          phone,
+          email,
+          address,
+          remark,
+          status,
+          courseIds,
+          errors,
+        })
+      }
+    }
+
+    const counts = {
+      total: previewRows.length,
+      create: previewRows.filter((r) => r.action === "CREATE").length,
+      update: previewRows.filter((r) => r.action === "UPDATE").length,
+      error: previewRows.filter((r) => r.action === "ERROR").length,
+    }
+    if (dryRun || counts.error > 0) return { dryRun: true, counts, rows: previewRows }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const row of previewRows) {
+        if (row.action === "ERROR") continue
+        const matchedClass = row.className ? classMap.get(normKey(row.className)) : undefined
+        const levelId = row.levelTitle
+          ? levelMap.get(normKey(row.levelTitle)) ?? matchedClass?.levelId ?? null
+          : matchedClass?.levelId ?? null
+        const matchedYear = row.academicYear ? yearMap.get(normKey(row.academicYear)) : undefined
+        const academicYearId = matchedYear?.id ?? matchedClass?.academicYearId ?? null
+        const academicYearLabel = matchedYear?.label ?? matchedClass?.academicYear?.label ?? (row.academicYear || null)
+        const existing = byCode.get(normKey(row.uniqueCode))
+
+        if (existing) {
+          await tx.student.update({
+            where: { id: existing.id },
+            data: {
+              name: row.fullName,
+              className: matchedClass?.title ?? (row.className || null),
+              levelId,
+              academicYearId,
+              academicYear: academicYearLabel,
+              phone: row.phone || null,
+              email: row.email || null,
+              address: row.address || null,
+              remark: row.remark || null,
+              accountStatus: row.status,
+              isFrozen: row.status === "FROZEN",
+              ...(row.courseIds.length > 0
+                ? { courses: { set: row.courseIds.map((id) => ({ id })) } }
+                : {}),
+            },
+          })
+        } else {
+          const checkInToken = `tok_${row.uniqueCode.toLowerCase()}_${crypto.randomBytes(12).toString("hex")}`
+          await tx.student.create({
+            data: {
+              uniqueCode: row.uniqueCode,
+              name: row.fullName,
+              className: matchedClass?.title ?? (row.className || null),
+              levelId,
+              academicYearId,
+              academicYear: academicYearLabel,
+              phone: row.phone || null,
+              email: row.email || null,
+              address: row.address || null,
+              remark: row.remark || null,
+              accountStatus: row.status,
+              isFrozen: row.status === "FROZEN",
+              campusId: actor.campusId ?? null,
+              checkInToken,
+              ...(row.courseIds.length > 0
+                ? { courses: { connect: row.courseIds.map((id) => ({ id })) } }
+                : {}),
+            },
+          })
+        }
+      }
+    })
+
+    await this.audit.record({
+      actorId: actor.actorId ?? null,
+      actorEmail: actor.actorEmail ?? null,
+      actorRole: actor.actorRole ?? null,
+      campusId: actor.campusId ?? null,
+      method: "POST",
+      path: "/api/v1/academics/import/students",
+      action: "IMPORT_STUDENTS",
+      entity: "Student",
       ip: actor.ip ?? null,
       payloadJson: JSON.stringify({ filename, ...counts }),
     })
