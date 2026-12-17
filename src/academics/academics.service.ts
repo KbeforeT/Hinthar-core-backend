@@ -103,6 +103,24 @@ export class AcademicsService {
   ) {
     return this.bulkImport.importTimetable(yearId, dto, actor)
   }
+  importAcademicYears(
+    dto: Parameters<AcademicsBulkImportService["importAcademicYears"]>[0],
+    actor: Parameters<AcademicsBulkImportService["importAcademicYears"]>[1],
+  ) {
+    return this.bulkImport.importAcademicYears(dto, actor)
+  }
+  importClasses(
+    dto: Parameters<AcademicsBulkImportService["importClasses"]>[0],
+    actor: Parameters<AcademicsBulkImportService["importClasses"]>[1],
+  ) {
+    return this.bulkImport.importClasses(dto, actor)
+  }
+  importCourses(
+    dto: Parameters<AcademicsBulkImportService["importCourses"]>[0],
+    actor: Parameters<AcademicsBulkImportService["importCourses"]>[1],
+  ) {
+    return this.bulkImport.importCourses(dto, actor)
+  }
   createTerm(yearId: string, dto: CreateTermDto) { return this.years.createTerm(yearId, dto) }
   updateTerm(termId: string, body: Parameters<AcademicsYearsService["updateTerm"]>[1]) {
     return this.years.updateTerm(termId, body)

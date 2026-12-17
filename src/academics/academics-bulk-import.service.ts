@@ -466,4 +466,293 @@ export class AcademicsBulkImportService {
 
     return { dryRun: false, counts, rows: previewRows }
   }
+
+  async importAcademicYears(dto: BulkImportInput, actor: BulkImportActor) {
+    const filename = dto.filename || dto.fileName || "academic_years.csv"
+    const contentBase64 = dto.contentBase64 || dto.fileBase64 || ""
+    const tabs = await readWorkbookTabs(filename, contentBase64)
+    const dryRun = dto.dryRun !== false
+
+    const existing = await this.prisma.academicYear.findMany({ select: { id: true, label: true } })
+    const byLabel = new Map(existing.map((y) => [normKey(y.label), y]))
+
+    const previewRows: Array<{
+      rowNumber: number
+      action: "CREATE" | "SKIP_DUPLICATE" | "ERROR"
+      label: string
+      startDate: string
+      endDate: string
+      isCurrent: boolean
+      isClosed: boolean
+      errors: string[]
+    }> = []
+
+    for (const tab of tabs) {
+      const hdr = findHeaderRow(tab.rows, ["label", "start"])
+      if (!hdr) continue
+      for (let r = hdr.idx + 1; r < tab.rows.length; r++) {
+        const row = tab.rows[r]
+        const label = pickCol(row, hdr.cols, ["label", "year", "name"])
+        const startDate = pickCol(row, hdr.cols, ["start date", "start"])
+        const endDate = pickCol(row, hdr.cols, ["end date", "end"])
+        const isCurrent = pickCol(row, hdr.cols, ["is current", "current"]).toLowerCase() === "true"
+        const isClosed = pickCol(row, hdr.cols, ["is closed", "closed"]).toLowerCase() === "true"
+        if (!label && !startDate && !endDate) continue
+
+        const errors: string[] = []
+        if (!label) errors.push("Label is required.")
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) errors.push(`Invalid startDate "${startDate}" (YYYY-MM-DD).`)
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) errors.push(`Invalid endDate "${endDate}" (YYYY-MM-DD).`)
+
+        const action = errors.length
+          ? "ERROR"
+          : byLabel.has(normKey(label))
+            ? "SKIP_DUPLICATE"
+            : "CREATE"
+
+        previewRows.push({ rowNumber: r + 1, action, label, startDate, endDate, isCurrent, isClosed, errors })
+      }
+    }
+
+    const counts = {
+      total: previewRows.length,
+      create: previewRows.filter((r) => r.action === "CREATE").length,
+      skipDuplicate: previewRows.filter((r) => r.action === "SKIP_DUPLICATE").length,
+      error: previewRows.filter((r) => r.action === "ERROR").length,
+    }
+    if (dryRun || counts.error > 0) return { dryRun: true, counts, rows: previewRows }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const row of previewRows) {
+        if (row.action !== "CREATE") continue
+        if (row.isCurrent) {
+          await tx.academicYear.updateMany({ where: { isCurrent: true }, data: { isCurrent: false } })
+        }
+        await tx.academicYear.create({
+          data: {
+            label: row.label,
+            startDate: row.startDate,
+            endDate: row.endDate,
+            isCurrent: row.isCurrent,
+            isClosed: row.isClosed,
+          },
+        })
+      }
+    })
+
+    await this.audit.record({
+      actorId: actor.actorId ?? null,
+      actorEmail: actor.actorEmail ?? null,
+      actorRole: actor.actorRole ?? null,
+      campusId: actor.campusId ?? null,
+      method: "POST",
+      path: "/api/v1/academics/import/years",
+      action: "IMPORT_ACADEMIC_YEARS",
+      entity: "AcademicYear",
+      ip: actor.ip ?? null,
+      payloadJson: JSON.stringify({ filename, ...counts }),
+    })
+
+    return { dryRun: false, counts, rows: previewRows }
+  }
+
+  async importClasses(dto: BulkImportInput, actor: BulkImportActor) {
+    const filename = dto.filename || dto.fileName || "classes.csv"
+    const contentBase64 = dto.contentBase64 || dto.fileBase64 || ""
+    const tabs = await readWorkbookTabs(filename, contentBase64)
+    const dryRun = dto.dryRun !== false
+
+    const [existingClasses, levels, years] = await Promise.all([
+      this.prisma.classGroup.findMany({ where: { deletedAt: null }, select: { id: true, classCode: true, title: true } }),
+      this.prisma.academicLevel.findMany({ select: { id: true, levelCode: true, title: true } }),
+      this.prisma.academicYear.findMany({ select: { id: true, label: true, isCurrent: true } }),
+    ])
+
+    const byCode = new Map(existingClasses.map((c) => [normKey(c.classCode), c]))
+    const byTitle = new Map(existingClasses.map((c) => [normKey(c.title), c]))
+    const levelMap = new Map<string, string>()
+    for (const l of levels) {
+      levelMap.set(normKey(l.title), l.id)
+      levelMap.set(normKey(l.levelCode), l.id)
+    }
+    const yearMap = new Map(years.map((y) => [normKey(y.label), y.id]))
+    const defaultYearId = years.find((y) => y.isCurrent)?.id ?? null
+
+    const previewRows: Array<{
+      rowNumber: number
+      action: "CREATE" | "SKIP_DUPLICATE" | "ERROR"
+      classCode: string
+      title: string
+      levelTitle: string
+      yearLabel: string
+      errors: string[]
+    }> = []
+
+    for (const tab of tabs) {
+      const hdr = findHeaderRow(tab.rows, ["title", "class"])
+      if (!hdr) continue
+      for (let r = hdr.idx + 1; r < tab.rows.length; r++) {
+        const row = tab.rows[r]
+        const title = pickCol(row, hdr.cols, ["title", "class name", "class"])
+        const classCode = pickCol(row, hdr.cols, ["class code", "code"]) || title.toUpperCase().replace(/\s+/g, "-")
+        const levelTitle = pickCol(row, hdr.cols, ["level"])
+        const yearLabel = pickCol(row, hdr.cols, ["academic year", "year"])
+        if (!title && !classCode) continue
+
+        const errors: string[] = []
+        if (!title) errors.push("Class Title is required.")
+        const action = errors.length
+          ? "ERROR"
+          : byCode.has(normKey(classCode)) || byTitle.has(normKey(title))
+            ? "SKIP_DUPLICATE"
+            : "CREATE"
+
+        previewRows.push({ rowNumber: r + 1, action, classCode, title, levelTitle, yearLabel, errors })
+      }
+    }
+
+    const counts = {
+      total: previewRows.length,
+      create: previewRows.filter((r) => r.action === "CREATE").length,
+      skipDuplicate: previewRows.filter((r) => r.action === "SKIP_DUPLICATE").length,
+      error: previewRows.filter((r) => r.action === "ERROR").length,
+    }
+    if (dryRun || counts.error > 0) return { dryRun: true, counts, rows: previewRows }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const row of previewRows) {
+        if (row.action !== "CREATE") continue
+        let levelId = row.levelTitle ? levelMap.get(normKey(row.levelTitle)) ?? null : null
+        if (row.levelTitle && !levelId) {
+          const code = row.levelTitle.toUpperCase().replace(/[^A-Z0-9]+/g, "-").slice(0, 24)
+          const createdLv = await tx.academicLevel.create({
+            data: { levelCode: code, title: row.levelTitle },
+          })
+          levelId = createdLv.id
+          levelMap.set(normKey(row.levelTitle), levelId)
+        }
+        const academicYearId = row.yearLabel ? yearMap.get(normKey(row.yearLabel)) ?? defaultYearId : defaultYearId
+        await tx.classGroup.create({
+          data: {
+            classCode: row.classCode,
+            title: row.title,
+            levelId,
+            academicYearId,
+            campusId: actor.campusId ?? null,
+          },
+        })
+      }
+    })
+
+    await this.audit.record({
+      actorId: actor.actorId ?? null,
+      actorEmail: actor.actorEmail ?? null,
+      actorRole: actor.actorRole ?? null,
+      campusId: actor.campusId ?? null,
+      method: "POST",
+      path: "/api/v1/academics/import/classes",
+      action: "IMPORT_CLASSES",
+      entity: "ClassGroup",
+      ip: actor.ip ?? null,
+      payloadJson: JSON.stringify({ filename, ...counts }),
+    })
+
+    return { dryRun: false, counts, rows: previewRows }
+  }
+
+  async importCourses(dto: BulkImportInput, actor: BulkImportActor) {
+    const filename = dto.filename || dto.fileName || "courses.csv"
+    const contentBase64 = dto.contentBase64 || dto.fileBase64 || ""
+    const tabs = await readWorkbookTabs(filename, contentBase64)
+    const dryRun = dto.dryRun !== false
+
+    const [existingCourses, levels] = await Promise.all([
+      this.prisma.course.findMany({ where: { deletedAt: null }, select: { id: true, courseCode: true, title: true } }),
+      this.prisma.academicLevel.findMany({ select: { id: true, levelCode: true, title: true } }),
+    ])
+
+    const byCode = new Map(existingCourses.map((c) => [normKey(c.courseCode), c]))
+    const byTitle = new Map(existingCourses.map((c) => [normKey(c.title), c]))
+    const levelMap = new Map<string, string>()
+    for (const l of levels) {
+      levelMap.set(normKey(l.title), l.id)
+      levelMap.set(normKey(l.levelCode), l.id)
+    }
+
+    const previewRows: Array<{
+      rowNumber: number
+      action: "CREATE" | "SKIP_DUPLICATE" | "ERROR"
+      courseCode: string
+      title: string
+      levelTitle: string
+      errors: string[]
+    }> = []
+
+    for (const tab of tabs) {
+      const hdr = findHeaderRow(tab.rows, ["title", "course", "subject"])
+      if (!hdr) continue
+      for (let r = hdr.idx + 1; r < tab.rows.length; r++) {
+        const row = tab.rows[r]
+        const title = pickCol(row, hdr.cols, ["title", "course", "subject"])
+        const courseCode = pickCol(row, hdr.cols, ["course code", "code"]) || title.toUpperCase().replace(/\s+/g, "-").slice(0, 24)
+        const levelTitle = pickCol(row, hdr.cols, ["level"])
+        if (!title && !courseCode) continue
+
+        const errors: string[] = []
+        if (!title) errors.push("Course Title is required.")
+        const action = errors.length
+          ? "ERROR"
+          : byCode.has(normKey(courseCode)) || byTitle.has(normKey(title))
+            ? "SKIP_DUPLICATE"
+            : "CREATE"
+
+        previewRows.push({ rowNumber: r + 1, action, courseCode, title, levelTitle, errors })
+      }
+    }
+
+    const counts = {
+      total: previewRows.length,
+      create: previewRows.filter((r) => r.action === "CREATE").length,
+      skipDuplicate: previewRows.filter((r) => r.action === "SKIP_DUPLICATE").length,
+      error: previewRows.filter((r) => r.action === "ERROR").length,
+    }
+    if (dryRun || counts.error > 0) return { dryRun: true, counts, rows: previewRows }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const row of previewRows) {
+        if (row.action !== "CREATE") continue
+        let levelId = row.levelTitle ? levelMap.get(normKey(row.levelTitle)) ?? null : null
+        if (row.levelTitle && !levelId) {
+          const code = row.levelTitle.toUpperCase().replace(/[^A-Z0-9]+/g, "-").slice(0, 24)
+          const createdLv = await tx.academicLevel.create({
+            data: { levelCode: code, title: row.levelTitle },
+          })
+          levelId = createdLv.id
+          levelMap.set(normKey(row.levelTitle), levelId)
+        }
+        await tx.course.create({
+          data: {
+            courseCode: row.courseCode,
+            title: row.title,
+            levelId,
+          },
+        })
+      }
+    })
+
+    await this.audit.record({
+      actorId: actor.actorId ?? null,
+      actorEmail: actor.actorEmail ?? null,
+      actorRole: actor.actorRole ?? null,
+      campusId: actor.campusId ?? null,
+      method: "POST",
+      path: "/api/v1/academics/import/courses",
+      action: "IMPORT_COURSES",
+      entity: "Course",
+      ip: actor.ip ?? null,
+      payloadJson: JSON.stringify({ filename, ...counts }),
+    })
+
+    return { dryRun: false, counts, rows: previewRows }
+  }
 }

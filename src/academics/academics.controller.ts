@@ -215,6 +215,42 @@ export class AcademicsController {
     })
   }
 
+  @Post("import/years")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
+  importAcademicYears(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
+    return this.svc.importAcademicYears(dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
+      ip: req?.ip ?? null,
+    })
+  }
+
+  @Post("import/classes")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
+  importClasses(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
+    return this.svc.importClasses(dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
+      ip: req?.ip ?? null,
+    })
+  }
+
+  @Post("import/courses")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
+  importCourses(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
+    return this.svc.importCourses(dto, {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
+      ip: req?.ip ?? null,
+    })
+  }
+
   @Post("years/:id/terms") createTerm(@Param("id") id: string, @Body() dto: CreateTermDto) { return this.svc.createTerm(id, dto) }
   @Patch("terms/:termId") updateTerm(@Param("termId") termId: string, @Body() body: UpdateTermDto) { return this.svc.updateTerm(termId, body) }
   @Delete("terms/:termId") deleteTerm(@Param("termId") termId: string) { return this.svc.deleteTerm(termId) }
