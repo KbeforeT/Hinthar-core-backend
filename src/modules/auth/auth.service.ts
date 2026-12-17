@@ -666,13 +666,18 @@ export class AuthService {
     const invitePath = `/accept-invite?token=${rawToken}`
     const inviteUrl = `${baseUrl}${invitePath}`
 
-    await this.mailer.sendStaffInvite({
-      to: created.email,
-      name: created.name || created.email,
-      role: created.role,
-      inviteUrl,
-      expiresHours,
-    })
+    let emailSent = true
+    try {
+      await this.mailer.sendStaffInvite({
+        to: created.email,
+        name: created.name || created.email,
+        role: created.role,
+        inviteUrl,
+        expiresHours,
+      })
+    } catch {
+      emailSent = false
+    }
 
     await this.writeAuthAudit({
       actorId: actor.userId,
@@ -687,6 +692,7 @@ export class AuthService {
 
     return {
       ok: true,
+      emailSent,
       staff: { ...created, isInvited: true },
       invitePath,
     }

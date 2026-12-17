@@ -49,7 +49,7 @@ async function bootstrap() {
   }
 
   const port = Number(process.env.PORT) || 8000
-  await app.listen(port, process.env.HOST || (isProd ? "127.0.0.1" : "0.0.0.0"))
+  await app.listen(port, process.env.HOST || "0.0.0.0")
   console.log(`Hinthar Core Backend running at http://localhost:${port}/api/v1`)
   if (!isProd) {
     console.log(`API Docs (Swagger) at http://localhost:${port}/api/docs`)
