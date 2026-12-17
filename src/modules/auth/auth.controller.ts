@@ -142,6 +142,16 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(StaffRole.SUPER_ADMIN)
+  @Post("staff/:id/resend-invite")
+  resendStaffInvite(
+    @Param("id", ParseIntPipe) id: number,
+    @Req() req: { user: { userId: number; email: string; role: string } },
+  ) {
+    return this.authService.resendStaffInvite(id, req.user)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(StaffRole.SUPER_ADMIN)
   @Patch("staff/:id/status")
   updateStaffStatus(
     @Param("id", ParseIntPipe) id: number,

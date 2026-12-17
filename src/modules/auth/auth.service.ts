@@ -698,6 +698,64 @@ export class AuthService {
     }
   }
 
+  async resendStaffInvite(
+    targetId: number,
+    actor: { userId: number; email: string; role: string },
+  ) {
+    const target = await this.prisma.staffUser.findUnique({ where: { id: targetId } })
+    if (!target) throw new NotFoundException("Staff account not found.")
+    if (target.role === StaffRole.SUPER_ADMIN) {
+      throw new ForbiddenException("SUPER_ADMIN accounts must be managed in the Super Admin Vault.")
+    }
+    if (target.isActive) {
+      throw new BadRequestException("This staff account is already active.")
+    }
+
+    const rawToken = randomBytes(32).toString("hex")
+    const inviteTokenHash = hashRefreshToken(rawToken)
+    const expiresHours = 72
+    const inviteExpiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000)
+
+    await this.prisma.staffUser.update({
+      where: { id: targetId },
+      data: { inviteTokenHash, inviteExpiresAt },
+    })
+
+    const baseUrl = (
+      process.env.INTERNAL_APP_URL ||
+      process.env.FRONTEND_URL ||
+      "http://localhost:3000"
+    ).replace(/\/$/, "")
+    const invitePath = `/accept-invite?token=${rawToken}`
+    const inviteUrl = `${baseUrl}${invitePath}`
+
+    let emailSent = true
+    try {
+      await this.mailer.sendStaffInvite({
+        to: target.email,
+        name: target.name || target.email,
+        role: target.role,
+        inviteUrl,
+        expiresHours,
+      })
+    } catch {
+      emailSent = false
+    }
+
+    await this.writeAuthAudit({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      method: "POST",
+      path: `/api/v1/auth/staff/${targetId}/resend-invite`,
+      action: "RESEND_STAFF_INVITE",
+      entityId: String(target.id),
+      payload: { email: target.email },
+    })
+
+    return { ok: true, emailSent, invitePath }
+  }
+
   async acceptStaffInvite(dto: AcceptStaffInviteDto) {
     const tokenHash = hashRefreshToken(dto.token.trim())
     const user = await this.prisma.staffUser.findUnique({
