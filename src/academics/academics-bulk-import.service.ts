@@ -1,0 +1,469 @@
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
+import ExcelJS from "exceljs"
+import { AuditService } from "../audit/audit.service"
+import { assertAcademicYearOpen } from "../common/utils/academic-year-lock.util"
+import { PrismaService } from "../prisma/prisma.service"
+import { parseCsvRows } from "./academics-sheet-import.service"
+
+export interface BulkImportActor {
+  actorId?: number | null
+  actorEmail?: string | null
+  actorRole?: string | null
+  campusId?: string | null
+  ip?: string | null
+}
+
+export interface BulkImportInput {
+  fileName?: string
+  fileBase64?: string
+  filename?: string
+  contentBase64?: string
+  dryRun?: boolean
+}
+
+export interface TeacherImportPreviewRow {
+  rowNumber: number
+  action: "CREATE" | "UPDATE" | "ERROR"
+  matchedTeacherId: string | null
+  teacherCode: string
+  fullName: string
+  email: string
+  phone: string
+  specialty: string
+  hourlyRate: number | null
+  status: string
+  errors: string[]
+}
+
+export interface TimetableImportPreviewRow {
+  sourceTab: string
+  rowNumber: number
+  action: "CREATE" | "SKIP_DUPLICATE" | "ERROR"
+  classId: string | null
+  className: string
+  courseId: string | null
+  courseTitle: string
+  teacherId: string | null
+  teacherName: string
+  dayOfWeek: number | null
+  startTime: string
+  endTime: string
+  room: string
+  errors: string[]
+}
+
+function norm(val: string): string {
+  return val.replace(/\s+/g, " ").trim()
+}
+
+function normKey(val: string): string {
+  return norm(val).toLowerCase()
+}
+
+function cellText(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return ""
+  if (typeof val === "string") return val.trim()
+  if (typeof val === "number" || typeof val === "boolean") return String(val)
+  if (val instanceof Date) return val.toISOString().slice(0, 10)
+  if (typeof val === "object") {
+    if ("richText" in val && Array.isArray(val.richText)) {
+      return val.richText.map((rt) => rt.text || "").join("").trim()
+    }
+    if ("result" in val && val.result !== undefined && val.result !== null) {
+      return String(val.result).trim()
+    }
+    if ("text" in val && typeof val.text === "string") return val.text.trim()
+  }
+  return ""
+}
+
+const DAY_MAP: Record<string, number> = {
+  "1": 1, mon: 1, monday: 1,
+  "2": 2, tue: 2, tues: 2, tuesday: 2,
+  "3": 3, wed: 3, wednesday: 3,
+  "4": 4, thu: 4, thur: 4, thurs: 4, thursday: 4,
+  "5": 5, fri: 5, friday: 5,
+  "6": 6, sat: 6, saturday: 6,
+  "7": 7, sun: 7, sunday: 7,
+}
+
+function parseDayOfWeek(raw: string): number | null {
+  return DAY_MAP[normKey(raw)] ?? null
+}
+
+function normalizeTimeHHMM(raw: string): string | null {
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/)
+  if (!m) return null
+  const hh = Number(m[1])
+  const mm = Number(m[2])
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`
+}
+
+async function readWorkbookTabs(
+  filename: string,
+  contentBase64: string,
+): Promise<Array<{ name: string; rows: string[][] }>> {
+  const cleanB64 = contentBase64.includes(",") ? contentBase64.split(",").pop() || "" : contentBase64
+  const buffer = Buffer.from(cleanB64, "base64")
+  if (!buffer.length) throw new BadRequestException("Uploaded file is empty.")
+
+  const lower = filename.toLowerCase()
+  if (lower.endsWith(".csv")) {
+    return [{ name: "CSV", rows: parseCsvRows(buffer.toString("utf8")) }]
+  }
+  if (!lower.endsWith(".xlsx")) {
+    throw new BadRequestException("Only .xlsx and .csv files are supported.")
+  }
+
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(buffer as unknown as ArrayBuffer)
+  const tabs: Array<{ name: string; rows: string[][] }> = []
+  wb.eachSheet((ws) => {
+    const rows: string[][] = []
+    ws.eachRow({ includeEmpty: false }, (row) => {
+      const vals = (row.values as ExcelJS.CellValue[]).slice(1).map(cellText)
+      if (vals.some((v) => v !== "")) rows.push(vals)
+    })
+    if (rows.length > 0) tabs.push({ name: ws.name, rows })
+  })
+  return tabs
+}
+
+function findHeaderRow(rows: string[][], requiredAny: string[]): { idx: number; cols: Record<string, number> } | null {
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const cols: Record<string, number> = {}
+    rows[i].forEach((cell, cIdx) => {
+      const k = normKey(cell)
+      if (k) cols[k] = cIdx
+    })
+    if (requiredAny.some((req) => Object.keys(cols).some((k) => k.includes(req)))) {
+      return { idx: i, cols }
+    }
+  }
+  return null
+}
+
+function pickCol(row: string[], cols: Record<string, number>, aliases: string[]): string {
+  for (const alias of aliases) {
+    for (const [k, idx] of Object.entries(cols)) {
+      if (k === alias || k.includes(alias)) {
+        const val = row[idx]
+        if (val !== undefined) return norm(val)
+      }
+    }
+  }
+  return ""
+}
+
+@Injectable()
+export class AcademicsBulkImportService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  async importTeachers(dto: BulkImportInput, actor: BulkImportActor) {
+    const filename = dto.filename || dto.fileName || "import.xlsx"
+    const contentBase64 = dto.contentBase64 || dto.fileBase64 || ""
+    const tabs = await readWorkbookTabs(filename, contentBase64)
+    const dryRun = dto.dryRun !== false
+
+    const existingTeachers = await this.prisma.teacher.findMany({
+      where: { deletedAt: null },
+      select: { id: true, teacherCode: true, fullName: true, email: true },
+    })
+
+    const byCode = new Map(existingTeachers.map((t) => [normKey(t.teacherCode), t]))
+    const byEmail = new Map(
+      existingTeachers.filter((t) => t.email).map((t) => [normKey(t.email!), t]),
+    )
+    const byName = new Map(existingTeachers.map((t) => [normKey(t.fullName), t]))
+
+    const previewRows: TeacherImportPreviewRow[] = []
+    let nextAutoSeq = existingTeachers.length + 1
+
+    for (const tab of tabs) {
+      const hdr = findHeaderRow(tab.rows, ["name", "teacher"])
+      if (!hdr) continue
+
+      for (let r = hdr.idx + 1; r < tab.rows.length; r++) {
+        const row = tab.rows[r]
+        const fullName = pickCol(row, hdr.cols, ["full name", "teacher name", "name"])
+        const email = pickCol(row, hdr.cols, ["email"]).toLowerCase()
+        const phone = pickCol(row, hdr.cols, ["phone", "mobile", "contact"])
+        const specialty = pickCol(row, hdr.cols, ["specialty", "subject", "subjects", "department"])
+        const rateRaw = pickCol(row, hdr.cols, ["hourly rate", "rate"])
+        const statusRaw = pickCol(row, hdr.cols, ["status"]).toUpperCase()
+        let teacherCode = pickCol(row, hdr.cols, ["teacher code", "code"])
+
+        if (!fullName && !email && !teacherCode) continue
+
+        const errors: string[] = []
+        if (!fullName) errors.push("Teacher name is required.")
+
+        const hourlyRate = rateRaw ? Number(rateRaw.replace(/,/g, "")) : null
+        if (rateRaw && (!Number.isFinite(hourlyRate) || (hourlyRate ?? 0) < 0)) {
+          errors.push(`Invalid hourly rate: "${rateRaw}".`)
+        }
+
+        const matched =
+          (teacherCode && byCode.get(normKey(teacherCode))) ||
+          (email && byEmail.get(normKey(email))) ||
+          (fullName && byName.get(normKey(fullName))) ||
+          null
+
+        if (!teacherCode) {
+          teacherCode = matched?.teacherCode || `TCH-${String(nextAutoSeq++).padStart(4, "0")}`
+        }
+
+        const status = statusRaw === "INACTIVE" || statusRaw === "ARCHIVED" ? statusRaw : "ACTIVE"
+        const action: TeacherImportPreviewRow["action"] = errors.length
+          ? "ERROR"
+          : matched
+            ? "UPDATE"
+            : "CREATE"
+
+        previewRows.push({
+          rowNumber: r + 1,
+          action,
+          matchedTeacherId: matched?.id ?? null,
+          teacherCode,
+          fullName,
+          email,
+          phone,
+          specialty,
+          hourlyRate,
+          status,
+          errors,
+        })
+      }
+    }
+
+    const counts = {
+      total: previewRows.length,
+      create: previewRows.filter((r) => r.action === "CREATE").length,
+      update: previewRows.filter((r) => r.action === "UPDATE").length,
+      error: previewRows.filter((r) => r.action === "ERROR").length,
+    }
+
+    if (dryRun || counts.error > 0) {
+      return { dryRun: true, counts, rows: previewRows }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const row of previewRows) {
+        if (row.action === "UPDATE" && row.matchedTeacherId) {
+          await tx.teacher.update({
+            where: { id: row.matchedTeacherId },
+            data: {
+              fullName: row.fullName,
+              name: row.fullName,
+              ...(row.email ? { email: row.email } : {}),
+              ...(row.phone ? { phone: row.phone } : {}),
+              ...(row.specialty ? { specialty: row.specialty } : {}),
+              ...(row.hourlyRate !== null ? { hourlyRate: Math.round(row.hourlyRate) } : {}),
+              status: row.status,
+            },
+          })
+        } else if (row.action === "CREATE") {
+          await tx.teacher.create({
+            data: {
+              teacherCode: row.teacherCode,
+              fullName: row.fullName,
+              name: row.fullName,
+              email: row.email || null,
+              phone: row.phone || null,
+              specialty: row.specialty || null,
+              hourlyRate: row.hourlyRate !== null ? Math.round(row.hourlyRate) : null,
+              status: row.status,
+              campusId: actor.campusId ?? null,
+            },
+          })
+        }
+      }
+    })
+
+    await this.audit.record({
+      actorId: actor.actorId ?? null,
+      actorEmail: actor.actorEmail ?? null,
+      actorRole: actor.actorRole ?? null,
+      campusId: actor.campusId ?? null,
+      method: "POST",
+      path: "/api/v1/academics/import/teachers",
+      action: "IMPORT_TEACHERS_SHEET",
+      entity: "Teacher",
+      ip: actor.ip ?? null,
+      payloadJson: JSON.stringify({ filename, ...counts }),
+    })
+
+    return { dryRun: false, counts, rows: previewRows }
+  }
+
+  async importTimetable(academicYearId: string, dto: BulkImportInput, actor: BulkImportActor) {
+    await assertAcademicYearOpen(this.prisma, academicYearId)
+    const year = await this.prisma.academicYear.findUnique({ where: { id: academicYearId } })
+    if (!year) throw new NotFoundException("Academic year not found.")
+
+    const filename = dto.filename || dto.fileName || "timetable.xlsx"
+    const contentBase64 = dto.contentBase64 || dto.fileBase64 || ""
+    const tabs = await readWorkbookTabs(filename, contentBase64)
+    const dryRun = dto.dryRun !== false
+
+    const [classes, courses, teachers, existingSchedules] = await Promise.all([
+      this.prisma.classGroup.findMany({
+        where: { deletedAt: null, academicYearId },
+        select: { id: true, classCode: true, title: true },
+      }),
+      this.prisma.course.findMany({
+        where: { deletedAt: null },
+        select: { id: true, courseCode: true, title: true },
+      }),
+      this.prisma.teacher.findMany({
+        where: { deletedAt: null },
+        select: { id: true, teacherCode: true, fullName: true, email: true },
+      }),
+      this.prisma.classSchedule.findMany({
+        where: { deletedAt: null, isActive: true, classGroup: { academicYearId } },
+        select: { classId: true, courseId: true, dayOfWeek: true, startTime: true, endTime: true },
+      }),
+    ])
+
+    const classMap = new Map<string, { id: string; title: string }>()
+    for (const c of classes) {
+      classMap.set(normKey(c.classCode), c)
+      classMap.set(normKey(c.title), c)
+    }
+
+    const courseMap = new Map<string, { id: string; title: string }>()
+    for (const c of courses) {
+      courseMap.set(normKey(c.courseCode), c)
+      courseMap.set(normKey(c.title), c)
+    }
+
+    const teacherMap = new Map<string, { id: string; fullName: string }>()
+    for (const t of teachers) {
+      teacherMap.set(normKey(t.teacherCode), t)
+      teacherMap.set(normKey(t.fullName), t)
+      if (t.email) teacherMap.set(normKey(t.email), t)
+    }
+
+    const existingKeys = new Set(
+      existingSchedules.map(
+        (s) => `${s.classId}|${s.courseId ?? ""}|${s.dayOfWeek}|${s.startTime}|${s.endTime}`,
+      ),
+    )
+
+    const previewRows: TimetableImportPreviewRow[] = []
+
+    for (const tab of tabs) {
+      const hdr = findHeaderRow(tab.rows, ["day", "subject", "course", "start"])
+      if (!hdr) continue
+
+      for (let r = hdr.idx + 1; r < tab.rows.length; r++) {
+        const row = tab.rows[r]
+        const classRaw = pickCol(row, hdr.cols, ["class name", "class code", "class"]) || (tab.name !== "CSV" ? tab.name : "")
+        const subjectRaw = pickCol(row, hdr.cols, ["subject", "course"])
+        const teacherRaw = pickCol(row, hdr.cols, ["teacher", "instructor"])
+        const dayRaw = pickCol(row, hdr.cols, ["day of week", "day"])
+        const startRaw = pickCol(row, hdr.cols, ["start time", "start"])
+        const endRaw = pickCol(row, hdr.cols, ["end time", "end"])
+        const room = pickCol(row, hdr.cols, ["room"]) || "TBD"
+
+        if (!subjectRaw && !dayRaw && !startRaw) continue
+
+        const errors: string[] = []
+        const cls = classRaw ? classMap.get(normKey(classRaw)) ?? null : null
+        if (!cls) errors.push(`Class "${classRaw}" not found in ${year.label}.`)
+
+        const course = subjectRaw ? courseMap.get(normKey(subjectRaw)) ?? null : null
+        if (!course) errors.push(`Subject/Course "${subjectRaw}" not found.`)
+
+        const teacher = teacherRaw ? teacherMap.get(normKey(teacherRaw)) ?? null : null
+        if (teacherRaw && !teacher) errors.push(`Teacher "${teacherRaw}" not found.`)
+
+        const dayOfWeek = parseDayOfWeek(dayRaw)
+        if (!dayOfWeek) errors.push(`Invalid day "${dayRaw}" (use Mon–Sun or 1–7).`)
+
+        const startTime = normalizeTimeHHMM(startRaw)
+        const endTime = normalizeTimeHHMM(endRaw)
+        if (!startTime) errors.push(`Invalid start time "${startRaw}" (use HH:MM).`)
+        if (!endTime) errors.push(`Invalid end time "${endRaw}" (use HH:MM).`)
+
+        let action: TimetableImportPreviewRow["action"] = errors.length ? "ERROR" : "CREATE"
+        if (!errors.length && cls && course && dayOfWeek && startTime && endTime) {
+          const dupKey = `${cls.id}|${course.id}|${dayOfWeek}|${startTime}|${endTime}`
+          if (existingKeys.has(dupKey)) {
+            action = "SKIP_DUPLICATE"
+          } else {
+            existingKeys.add(dupKey)
+          }
+        }
+
+        previewRows.push({
+          sourceTab: tab.name,
+          rowNumber: r + 1,
+          action,
+          classId: cls?.id ?? null,
+          className: cls?.title ?? classRaw,
+          courseId: course?.id ?? null,
+          courseTitle: course?.title ?? subjectRaw,
+          teacherId: teacher?.id ?? null,
+          teacherName: teacher?.fullName ?? teacherRaw,
+          dayOfWeek,
+          startTime: startTime ?? startRaw,
+          endTime: endTime ?? endRaw,
+          room,
+          errors,
+        })
+      }
+    }
+
+    const counts = {
+      total: previewRows.length,
+      create: previewRows.filter((r) => r.action === "CREATE").length,
+      skipDuplicate: previewRows.filter((r) => r.action === "SKIP_DUPLICATE").length,
+      error: previewRows.filter((r) => r.action === "ERROR").length,
+    }
+
+    if (dryRun || counts.error > 0) {
+      return { dryRun: true, counts, rows: previewRows }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const row of previewRows) {
+        if (row.action !== "CREATE" || !row.classId || !row.courseId || !row.dayOfWeek) continue
+        await tx.classSchedule.create({
+          data: {
+            classId: row.classId,
+            courseId: row.courseId,
+            teacherId: row.teacherId,
+            dayOfWeek: row.dayOfWeek,
+            startTime: row.startTime,
+            endTime: row.endTime,
+            room: row.room,
+            subject: row.courseTitle,
+            isActive: true,
+            status: "ACTIVE",
+          },
+        })
+      }
+    })
+
+    await this.audit.record({
+      actorId: actor.actorId ?? null,
+      actorEmail: actor.actorEmail ?? null,
+      actorRole: actor.actorRole ?? null,
+      campusId: actor.campusId ?? null,
+      method: "POST",
+      path: `/api/v1/academics/years/${academicYearId}/import-timetable`,
+      action: "IMPORT_TIMETABLE_SHEET",
+      entity: "ClassSchedule",
+      entityId: academicYearId,
+      ip: actor.ip ?? null,
+      payloadJson: JSON.stringify({ filename, ...counts }),
+    })
+
+    return { dryRun: false, counts, rows: previewRows }
+  }
+}

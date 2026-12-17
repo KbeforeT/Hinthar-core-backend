@@ -37,12 +37,14 @@ export class GradingController {
   listExams(
     @Query("campusId") campusId?: string,
     @Query("academicYearId") academicYearId?: string,
+    @Query("levelId") levelId?: string,
     @Query("classId") classId?: string,
     @CurrentScope() scope?: RequestScope,
   ) {
     return this.svc.listExams({
       campusId: resolveScopedCampusId(scope, campusId),
       academicYearId: academicYearId?.trim() || undefined,
+      levelId: levelId?.trim() || undefined,
       classId: classId?.trim() || undefined,
     })
   }

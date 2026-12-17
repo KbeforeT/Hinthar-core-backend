@@ -6,6 +6,7 @@ import { AcademicsReportsService } from "./academics-reports.service"
 import { AcademicsService } from "./academics.service"
 import { AcademicsSheetExportService } from "./academics-sheet-export.service"
 import { AcademicsSheetImportService } from "./academics-sheet-import.service"
+import { AcademicsBulkImportService } from "./academics-bulk-import.service"
 import { AcademicsSheetsService } from "./academics-sheets.service"
 import { AcademicsTeacherAttendanceService } from "./academics-teacher-attendance.service"
 import { AcademicsTeacherSessionsService } from "./academics-teacher-sessions.service"
@@ -21,6 +22,7 @@ import { AcademicsYearsService } from "./academics-years.service"
     AcademicsSheetsService,
     AcademicsSheetExportService,
     AcademicsSheetImportService,
+    AcademicsBulkImportService,
     AcademicsCohortsService,
     AcademicsTeacherAttendanceService,
     AcademicsTeacherSessionsService,
@@ -34,6 +36,7 @@ import { AcademicsYearsService } from "./academics-years.service"
     AcademicsSheetsService,
     AcademicsSheetExportService,
     AcademicsSheetImportService,
+    AcademicsBulkImportService,
   ],
 })
 export class AcademicsModule {}

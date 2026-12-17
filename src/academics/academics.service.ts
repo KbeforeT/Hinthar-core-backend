@@ -12,6 +12,7 @@ import { AcademicsCohortsService } from "./academics-cohorts.service"
 import { AcademicsReportsService } from "./academics-reports.service"
 import { AcademicsSheetExportService } from "./academics-sheet-export.service"
 import { AcademicsSheetImportService } from "./academics-sheet-import.service"
+import { AcademicsBulkImportService } from "./academics-bulk-import.service"
 import { AcademicsSheetsService } from "./academics-sheets.service"
 import { AcademicsTeachersService } from "./academics-teachers.service"
 import { AcademicsWorkflowService } from "./academics-workflow.service"
@@ -35,6 +36,7 @@ export class AcademicsService {
     private readonly sheets: AcademicsSheetsService,
     private readonly sheetExport: AcademicsSheetExportService,
     private readonly sheetImport: AcademicsSheetImportService,
+    private readonly bulkImport: AcademicsBulkImportService,
     private readonly cohorts: AcademicsCohortsService,
     private readonly teachers: AcademicsTeachersService,
     private readonly reports: AcademicsReportsService,
@@ -87,6 +89,19 @@ export class AcademicsService {
     actor: Parameters<AcademicsSheetImportService["importYearSheet"]>[2],
   ) {
     return this.sheetImport.importYearSheet(yearId, dto, actor)
+  }
+  importTeachers(
+    dto: Parameters<AcademicsBulkImportService["importTeachers"]>[0],
+    actor: Parameters<AcademicsBulkImportService["importTeachers"]>[1],
+  ) {
+    return this.bulkImport.importTeachers(dto, actor)
+  }
+  importTimetable(
+    yearId: string,
+    dto: Parameters<AcademicsBulkImportService["importTimetable"]>[1],
+    actor: Parameters<AcademicsBulkImportService["importTimetable"]>[2],
+  ) {
+    return this.bulkImport.importTimetable(yearId, dto, actor)
   }
   createTerm(yearId: string, dto: CreateTermDto) { return this.years.createTerm(yearId, dto) }
   updateTerm(termId: string, body: Parameters<AcademicsYearsService["updateTerm"]>[1]) {

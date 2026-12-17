@@ -90,6 +90,18 @@ export class CreateExamDto {
   examDate?: string
 
   @IsOptional()
+  @Matches(/^\d{2}:\d{2}$/, { message: "startTime must be HH:MM" })
+  startTime?: string
+
+  @IsOptional()
+  @Matches(/^\d{2}:\d{2}$/, { message: "endTime must be HH:MM" })
+  endTime?: string
+
+  @IsOptional()
+  @IsString()
+  room?: string
+
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(1)

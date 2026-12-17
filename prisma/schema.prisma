@@ -756,6 +756,9 @@ model Exam {
   classId        String?
   courseId       String?
   examDate       String
+  startTime      String?
+  endTime        String?
+  room           String?
   maxMarks       Float          @default(100)
   isLocked       Boolean        @default(false)
   deletedAt      DateTime?

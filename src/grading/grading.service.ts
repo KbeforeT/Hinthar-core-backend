@@ -58,10 +58,11 @@ export class GradingService {
     })
   }
 
-  listExams(filters: { campusId?: string; academicYearId?: string; classId?: string }) {
+  listExams(filters: { campusId?: string; academicYearId?: string; levelId?: string; classId?: string }) {
     const where: Record<string, any> = { deletedAt: null }
     if (filters.campusId) where.campusId = filters.campusId
     if (filters.academicYearId) where.academicYearId = filters.academicYearId
+    if (filters.levelId) where.levelId = filters.levelId
     if (filters.classId) where.classId = filters.classId
 
     return this.prisma.exam.findMany({
@@ -74,11 +75,11 @@ export class GradingService {
         course: true,
         _count: { select: { marks: true } },
       },
-      orderBy: [{ examDate: "desc" }, { createdAt: "desc" }],
+      orderBy: [{ examDate: "asc" }, { startTime: "asc" }, { createdAt: "desc" }],
     })
   }
 
-  createExam(
+  async createExam(
     dto: {
       title: string
       academicYearId?: string
@@ -87,6 +88,9 @@ export class GradingService {
       classId?: string
       courseId?: string
       examDate?: string
+      startTime?: string
+      endTime?: string
+      room?: string
       maxMarks?: number
     },
     scope?: RequestScope,
@@ -95,15 +99,27 @@ export class GradingService {
     const maxMarks = Number(dto.maxMarks || 100)
     if (maxMarks <= 0) throw new BadRequestException("Max marks must be positive.")
 
+    let resolvedLevelId = dto.levelId?.trim() || null
+    if (!resolvedLevelId && dto.classId?.trim()) {
+      const cls = await this.prisma.classGroup.findUnique({
+        where: { id: dto.classId.trim() },
+        select: { levelId: true },
+      })
+      resolvedLevelId = cls?.levelId ?? null
+    }
+
     return this.prisma.exam.create({
       data: {
         title: dto.title.trim(),
         academicYearId: dto.academicYearId?.trim() || null,
         campusId: resolveCreateCampusId(scope, dto.campusId),
-        levelId: dto.levelId?.trim() || null,
+        levelId: resolvedLevelId,
         classId: dto.classId?.trim() || null,
         courseId: dto.courseId?.trim() || null,
         examDate: dto.examDate?.trim() || schoolDate(),
+        startTime: dto.startTime?.trim() || null,
+        endTime: dto.endTime?.trim() || null,
+        room: dto.room?.trim() || null,
         maxMarks,
       },
       include: {
