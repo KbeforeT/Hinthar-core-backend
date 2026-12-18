@@ -772,7 +772,10 @@ export class AcademicsBulkImportService {
         select: { id: true, classCode: true, title: true, levelId: true, academicYearId: true, academicYear: { select: { label: true } } },
       }),
       this.prisma.academicLevel.findMany({ select: { id: true, levelCode: true, title: true } }),
-      this.prisma.academicYear.findMany({ select: { id: true, label: true, isCurrent: true } }),
+      this.prisma.academicYear.findMany({
+        orderBy: { startDate: "desc" },
+        select: { id: true, label: true, isCurrent: true, isClosed: true },
+      }),
       this.prisma.course.findMany({ where: { deletedAt: null }, select: { id: true, courseCode: true, title: true } }),
     ])
 
@@ -788,6 +791,7 @@ export class AcademicsBulkImportService {
       levelMap.set(normKey(l.levelCode), l.id)
     }
     const yearMap = new Map(years.map((y) => [normKey(y.label), y]))
+    const defaultOpenYear = years.find((y) => y.isCurrent && !y.isClosed) ?? years.find((y) => !y.isClosed) ?? null
     const courseMap = new Map<string, string>()
     for (const c of courses) {
       courseMap.set(normKey(c.title), c.id)
@@ -797,6 +801,7 @@ export class AcademicsBulkImportService {
     const previewRows: Array<{
       rowNumber: number
       action: "CREATE" | "UPDATE" | "ERROR"
+      seatNo: number | null
       uniqueCode: string
       fullName: string
       className: string
@@ -805,9 +810,10 @@ export class AcademicsBulkImportService {
       phone: string
       email: string
       address: string
+      guardian: string
       remark: string
       status: string
-      courseIds: string[]
+      subjectTitles: string[]
       errors: string[]
     }> = []
 
@@ -818,6 +824,9 @@ export class AcademicsBulkImportService {
       if (!hdr) continue
       for (let r = hdr.idx + 1; r < tab.rows.length; r++) {
         const row = tab.rows[r]
+        const seatRaw = pickCol(row, hdr.cols, ["seat no", "seat", "no"])
+        const seatParsed = seatRaw ? Number.parseInt(seatRaw, 10) : NaN
+        const seatNo = Number.isFinite(seatParsed) ? seatParsed : null
         const uniqueCode = pickCol(row, hdr.cols, ["student id", "student code", "unique code", "code"]).toUpperCase()
         const fullName = pickCol(row, hdr.cols, ["name", "full name", "student name"])
         const className = pickCol(row, hdr.cols, ["class", "class name", "batch"])
@@ -826,6 +835,7 @@ export class AcademicsBulkImportService {
         const phone = pickCol(row, hdr.cols, ["phone", "mobile", "contact"])
         const email = pickCol(row, hdr.cols, ["email"])
         const address = pickCol(row, hdr.cols, ["address"])
+        const guardian = pickCol(row, hdr.cols, ["guardian", "parent", "guardian contact"])
         const remark = pickCol(row, hdr.cols, ["remark", "notes"])
         const statusRaw = pickCol(row, hdr.cols, ["status", "account status"]).toUpperCase()
         const status = statusRaw === "INACTIVE" || statusRaw === "FROZEN" ? statusRaw : "ACTIVE"
@@ -841,11 +851,13 @@ export class AcademicsBulkImportService {
         }
         if (uniqueCode) seenCodes.add(uniqueCode)
 
-        const courseIds: string[] = []
+        const subjectTitles: string[] = []
         if (subjectsRaw) {
           for (const part of subjectsRaw.split(/[,;|]/)) {
-            const cid = courseMap.get(normKey(part))
-            if (cid && !courseIds.includes(cid)) courseIds.push(cid)
+            const clean = part.trim()
+            if (clean && !subjectTitles.some((s) => normKey(s) === normKey(clean))) {
+              subjectTitles.push(clean)
+            }
           }
         }
 
@@ -858,6 +870,7 @@ export class AcademicsBulkImportService {
         previewRows.push({
           rowNumber: r + 1,
           action,
+          seatNo,
           uniqueCode,
           fullName,
           className,
@@ -866,9 +879,10 @@ export class AcademicsBulkImportService {
           phone,
           email,
           address,
+          guardian,
           remark,
           status,
-          courseIds,
+          subjectTitles,
           errors,
         })
       }
@@ -882,20 +896,83 @@ export class AcademicsBulkImportService {
     }
     if (dryRun || counts.error > 0) return { dryRun: true, counts, rows: previewRows }
 
+    const today = new Date()
+
     await this.prisma.$transaction(async (tx) => {
       for (const row of previewRows) {
         if (row.action === "ERROR") continue
-        const matchedClass = row.className ? classMap.get(normKey(row.className)) : undefined
-        const levelId = row.levelTitle
-          ? levelMap.get(normKey(row.levelTitle)) ?? matchedClass?.levelId ?? null
-          : matchedClass?.levelId ?? null
-        const matchedYear = row.academicYear ? yearMap.get(normKey(row.academicYear)) : undefined
-        const academicYearId = matchedYear?.id ?? matchedClass?.academicYearId ?? null
-        const academicYearLabel = matchedYear?.label ?? matchedClass?.academicYear?.label ?? (row.academicYear || null)
-        const existing = byCode.get(normKey(row.uniqueCode))
 
+        // 1. Resolve or create AcademicLevel (only if explicitly provided in CSV)
+        let explicitLevelId: string | null = null
+        if (row.levelTitle) {
+          explicitLevelId = levelMap.get(normKey(row.levelTitle)) ?? null
+          if (!explicitLevelId) {
+            const lvCode = row.levelTitle.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "LEVEL"
+            const createdLv = await tx.academicLevel.create({
+              data: { levelCode: lvCode, title: row.levelTitle },
+            })
+            explicitLevelId = createdLv.id
+            levelMap.set(normKey(row.levelTitle), explicitLevelId)
+          }
+        }
+
+        // 2. Resolve AcademicYear (CSV column -> class year -> current open year)
+        const matchedYear = row.academicYear ? yearMap.get(normKey(row.academicYear)) : undefined
+
+        // 3. Resolve or auto-create ClassGroup so Classes & Year-Sheet stay in sync
+        let matchedClass = row.className ? classMap.get(normKey(row.className)) : undefined
+        if (row.className && !matchedClass) {
+          const classCode = row.className.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "CLASS"
+          const targetYearId = matchedYear?.id ?? defaultOpenYear?.id ?? null
+          const createdClass = await tx.classGroup.create({
+            data: {
+              classCode,
+              title: row.className,
+              levelId: explicitLevelId,
+              academicYearId: targetYearId,
+              campusId: actor.campusId ?? null,
+            },
+            select: { id: true, classCode: true, title: true, levelId: true, academicYearId: true, academicYear: { select: { label: true } } },
+          })
+          matchedClass = createdClass
+          classMap.set(normKey(createdClass.title), createdClass)
+          classMap.set(normKey(createdClass.classCode), createdClass)
+        }
+
+        const levelId = explicitLevelId ?? matchedClass?.levelId ?? null
+        const academicYearId = matchedYear?.id ?? matchedClass?.academicYearId ?? defaultOpenYear?.id ?? null
+        const academicYearLabel =
+          matchedYear?.label ??
+          matchedClass?.academicYear?.label ??
+          defaultOpenYear?.label ??
+          (row.academicYear || null)
+
+        // 4. Resolve or auto-create Courses from Subjects column
+        const courseIds: string[] = []
+        for (const subj of row.subjectTitles) {
+          let cid = courseMap.get(normKey(subj))
+          if (!cid) {
+            const cCode = subj.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "SUBJ"
+            const existingByCode = await tx.course.findUnique({ where: { courseCode: cCode }, select: { id: true } })
+            if (existingByCode) {
+              cid = existingByCode.id
+            } else {
+              const createdCourse = await tx.course.create({
+                data: { courseCode: cCode, title: subj, levelId },
+                select: { id: true },
+              })
+              cid = createdCourse.id
+            }
+            courseMap.set(normKey(subj), cid)
+          }
+          if (!courseIds.includes(cid)) courseIds.push(cid)
+        }
+
+        // 5. Upsert Student
+        const existing = byCode.get(normKey(row.uniqueCode))
+        let studentId: number
         if (existing) {
-          await tx.student.update({
+          const updated = await tx.student.update({
             where: { id: existing.id },
             data: {
               name: row.fullName,
@@ -906,17 +983,19 @@ export class AcademicsBulkImportService {
               phone: row.phone || null,
               email: row.email || null,
               address: row.address || null,
+              guardianContact: row.guardian || null,
               remark: row.remark || null,
               accountStatus: row.status,
               isFrozen: row.status === "FROZEN",
-              ...(row.courseIds.length > 0
-                ? { courses: { set: row.courseIds.map((id) => ({ id })) } }
-                : {}),
+              deletedAt: null,
+              ...(courseIds.length > 0 ? { courses: { set: courseIds.map((id) => ({ id })) } } : {}),
             },
+            select: { id: true },
           })
+          studentId = updated.id
         } else {
           const checkInToken = `tok_${row.uniqueCode.toLowerCase()}_${crypto.randomBytes(12).toString("hex")}`
-          await tx.student.create({
+          const created = await tx.student.create({
             data: {
               uniqueCode: row.uniqueCode,
               name: row.fullName,
@@ -927,19 +1006,83 @@ export class AcademicsBulkImportService {
               phone: row.phone || null,
               email: row.email || null,
               address: row.address || null,
+              guardianContact: row.guardian || null,
               remark: row.remark || null,
               accountStatus: row.status,
               isFrozen: row.status === "FROZEN",
               campusId: actor.campusId ?? null,
               checkInToken,
-              ...(row.courseIds.length > 0
-                ? { courses: { connect: row.courseIds.map((id) => ({ id })) } }
-                : {}),
+              ...(courseIds.length > 0 ? { courses: { connect: courseIds.map((id) => ({ id })) } } : {}),
             },
+            select: { id: true },
+          })
+          studentId = created.id
+        }
+
+        // 6. Sync ClassEnrollment
+        if (matchedClass) {
+          await tx.classEnrollment.upsert({
+            where: { studentId_classId: { studentId, classId: matchedClass.id } },
+            update: { status: "ENROLLED", deletedAt: null },
+            create: { studentId, classId: matchedClass.id, status: "ENROLLED" },
           })
         }
+
+        // 7. Sync StudentEnrollment + StudentSubjectEnrollment for Academic Calendar Sheet
+        if (academicYearId) {
+          const enrollment = await tx.studentEnrollment.upsert({
+            where: { studentId_academicYearId: { studentId, academicYearId } },
+            update: {
+              campusId: actor.campusId ?? null,
+              levelId,
+              classId: matchedClass?.id ?? null,
+              className: matchedClass?.title ?? (row.className || null),
+              seatNo: row.seatNo,
+              remark: row.remark || null,
+              status: row.status,
+              deletedAt: null,
+            },
+            create: {
+              studentId,
+              academicYearId,
+              campusId: actor.campusId ?? null,
+              levelId,
+              classId: matchedClass?.id ?? null,
+              className: matchedClass?.title ?? (row.className || null),
+              seatNo: row.seatNo,
+              remark: row.remark || null,
+              status: row.status,
+            },
+            select: { id: true },
+          })
+
+          if (courseIds.length > 0) {
+            const activeSubjs = await tx.studentSubjectEnrollment.findMany({
+              where: { enrollmentId: enrollment.id, status: "ACTIVE", deletedAt: null },
+              select: { courseId: true },
+            })
+            const activeSet = new Set(activeSubjs.map((s) => s.courseId))
+            for (const cid of courseIds) {
+              if (!activeSet.has(cid)) {
+                await tx.studentSubjectEnrollment.create({
+                  data: {
+                    enrollmentId: enrollment.id,
+                    studentId,
+                    courseId: cid,
+                    classId: matchedClass?.id ?? null,
+                    academicYearId,
+                    campusId: actor.campusId ?? null,
+                    effectiveFrom: today,
+                    status: "ACTIVE",
+                    changedBy: actor.actorEmail ?? "import",
+                  },
+                })
+              }
+            }
+          }
+        }
       }
-    })
+    }, { timeout: 60000 })
 
     await this.audit.record({
       actorId: actor.actorId ?? null,
