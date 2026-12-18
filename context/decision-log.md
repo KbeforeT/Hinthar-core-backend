@@ -193,3 +193,7 @@ Record durable architectural, security, and product decisions here with their da
   2. Support per-person + per-level hourly payrates via `TeacherLevelRate(teacherId, levelId, hourlyRate)` with fallback to `Teacher.hourlyRate`.
   3. Show per-level hours (`hoursByLevel`) on Teaching Hours reports/exports for Student Service verification (no MMK pay), and omit the full timetable `Appendix` dump and `RULE_NOTE` helper text from Teaching Hours UI, PDF, and Excel.
 - **Reason**: Payrates differ per teacher and per academic level (e.g., A-Level vs O-Level), and Student Service needs clean per-level hour verification without clutter or full-timetable appendix printouts.
+
+## 2026-12-18 - Unified Import Engine, Advisory Locks, and Compensating Revert
+- **Decision**: All bulk CSV/Excel imports (`STUDENTS`, `ACADEMIC_YEARS`, `TERMS`, `CALENDAR_EVENTS`, `CLASSES`, `COURSES`, `TEACHERS`, `TIMETABLE`, `FULL_WORKBOOK`) route through `ImportEngineService` with atomic `ImportBatch` + `ImportRow` + `AuditLog` writes, `pg_advisory_xact_lock` concurrency protection, `idempotencyKey` deduplication, and compensating `revert` (blocked/skipped when modified later or referenced by downstream records).
+- **Reason**: Guarantees preview-to-commit parity, full row-level traceability, and zero hard deletes across all school data imports.

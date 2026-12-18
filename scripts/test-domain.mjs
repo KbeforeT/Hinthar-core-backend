@@ -1166,7 +1166,7 @@ test("Role permissions: ACADEMIC_ADMIN exclusively closes years; ADMIN marks Ina
     ForbiddenException,
   )
 
-  // Import Sheet: ADMIN (and SUPER_ADMIN) allowed; ACADEMIC_ADMIN & TEACHER denied
+  // Import Sheet: ADMIN, SUPER_ADMIN, ACADEMIC_ADMIN allowed; STUDENT_SERVICE_ADMIN denied on /years/:id/import
   assert.equal(
     guard.canActivate(makeHandlerCtx(AcademicsController, AcademicsController.prototype.importYearSheet, "ADMIN")),
     true,
@@ -1175,8 +1175,12 @@ test("Role permissions: ACADEMIC_ADMIN exclusively closes years; ADMIN marks Ina
     guard.canActivate(makeHandlerCtx(AcademicsController, AcademicsController.prototype.importYearSheet, "SUPER_ADMIN")),
     true,
   )
+  assert.equal(
+    guard.canActivate(makeHandlerCtx(AcademicsController, AcademicsController.prototype.importYearSheet, "ACADEMIC_ADMIN")),
+    true,
+  )
   assert.throws(
-    () => guard.canActivate(makeHandlerCtx(AcademicsController, AcademicsController.prototype.importYearSheet, "ACADEMIC_ADMIN")),
+    () => guard.canActivate(makeHandlerCtx(AcademicsController, AcademicsController.prototype.importYearSheet, "STUDENT_SERVICE_ADMIN")),
     ForbiddenException,
   )
 

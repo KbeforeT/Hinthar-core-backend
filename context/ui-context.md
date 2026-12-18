@@ -1,6 +1,6 @@
 # UI Context
 
-> Helper text rule: Do not add instructional filler sentences or "Read-Only" banners to operational tables; keep headings, concise labels, data, and clear empty states.
+> Helper text rule: Do not add instructional filler sentences or "Read-Only" banners to operational tables; keep headings, concise labels, data, and clear empty states. Use `Drawer` (`src/components/Drawer.tsx`) for create/edit/inspect/import flows and `ConfirmModal` only for destructive confirmations. Use `getStatusChipClass` (`src/constant/resources/status-badge.ts`) for semantic status chips.
 
 ## Visual System (`apps/internal-admin`)
 

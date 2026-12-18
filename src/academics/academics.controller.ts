@@ -22,6 +22,8 @@ import { JwtAuthGuard } from "../common/guards/jwt-auth.guard"
 import { RolesGuard } from "../common/guards/roles.guard"
 import { ScopeGuard } from "../common/guards/scope.guard"
 import { AcademicsService } from "./academics.service"
+import { ImportEngineService } from "./import-engine/import-engine.service"
+import type { ImportFileInput } from "./import-engine/import-engine.types"
 import {
   AssignClassYearDto,
   CloseAcademicYearDto,
@@ -54,7 +56,10 @@ type AuthenticatedReq = {
 @UseGuards(JwtAuthGuard, ScopeGuard, RolesGuard)
 @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
 export class AcademicsController {
-  constructor(private readonly svc: AcademicsService) {}
+  constructor(
+    private readonly svc: AcademicsService,
+    private readonly importEngine: ImportEngineService,
+  ) {}
 
   @Get("years") listYears() { return this.svc.listYears() }
   @Post("years") createYear(@Body() dto: CreateAcademicYearDto) { return this.svc.createYear(dto) }
@@ -172,95 +177,109 @@ export class AcademicsController {
   }
 
   @Post("years/:id/import")
-  @Roles(StaffRole.ADMIN)
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
   importYearSheet(
     @Param("id") id: string,
-    @Body() dto: ImportStudentSheetDto,
+    @Body() dto: ImportFileInput,
     @Req() req: AuthenticatedReq,
   ) {
-    return this.svc.importYearSheet(id, dto, {
+    const actor = {
       actorId: req?.user?.userId ?? null,
       actorEmail: req?.user?.email ?? null,
       actorRole: req?.user?.role ?? null,
       campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
       ip: req?.ip ?? null,
-    })
+    }
+    const payload: ImportFileInput = { ...dto, academicYearId: dto.academicYearId ?? id }
+    return dto.dryRun !== false
+      ? this.importEngine.dryRun("STUDENTS", payload, actor)
+      : this.importEngine.commit("STUDENTS", payload, actor)
+  }
+
+  private runEngineImport(
+    kind: "STUDENTS" | "ACADEMIC_YEARS" | "TERMS" | "CALENDAR_EVENTS" | "CLASSES" | "COURSES" | "TEACHERS" | "TIMETABLE" | "FULL_WORKBOOK",
+    dto: ImportFileInput,
+    req: AuthenticatedReq,
+  ) {
+    const actor = {
+      actorId: req?.user?.userId ?? null,
+      actorEmail: req?.user?.email ?? null,
+      actorRole: req?.user?.role ?? null,
+      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
+      ip: req?.ip ?? null,
+    }
+    return dto.dryRun !== false
+      ? this.importEngine.dryRun(kind, dto, actor)
+      : this.importEngine.commit(kind, dto, actor)
   }
 
   @Post("import/teachers")
   @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
-  importTeachers(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
-    return this.svc.importTeachers(dto, {
-      actorId: req?.user?.userId ?? null,
-      actorEmail: req?.user?.email ?? null,
-      actorRole: req?.user?.role ?? null,
-      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
-      ip: req?.ip ?? null,
-    })
+  importTeachers(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("TEACHERS", dto, req)
   }
 
   @Post("years/:id/import-timetable")
   @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
-  importTimetable(
-    @Param("id") id: string,
-    @Body() dto: ImportStudentSheetDto,
-    @Req() req: AuthenticatedReq,
-  ) {
-    return this.svc.importTimetable(id, dto, {
-      actorId: req?.user?.userId ?? null,
-      actorEmail: req?.user?.email ?? null,
-      actorRole: req?.user?.role ?? null,
-      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
-      ip: req?.ip ?? null,
-    })
+  importTimetable(@Param("id") id: string, @Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("TIMETABLE", { ...dto, academicYearId: dto.academicYearId ?? id }, req)
+  }
+
+  @Post("import/timetable")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
+  importTimetableAll(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("TIMETABLE", dto, req)
   }
 
   @Post("import/years")
   @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
-  importAcademicYears(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
-    return this.svc.importAcademicYears(dto, {
-      actorId: req?.user?.userId ?? null,
-      actorEmail: req?.user?.email ?? null,
-      actorRole: req?.user?.role ?? null,
-      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
-      ip: req?.ip ?? null,
-    })
+  importAcademicYears(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("ACADEMIC_YEARS", dto, req)
+  }
+
+  @Post("import/terms")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
+  importTerms(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("TERMS", dto, req)
+  }
+
+  @Post("import/calendar-events")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
+  importCalendarEvents(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("CALENDAR_EVENTS", dto, req)
   }
 
   @Post("import/classes")
   @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
-  importClasses(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
-    return this.svc.importClasses(dto, {
-      actorId: req?.user?.userId ?? null,
-      actorEmail: req?.user?.email ?? null,
-      actorRole: req?.user?.role ?? null,
-      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
-      ip: req?.ip ?? null,
-    })
+  importClasses(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("CLASSES", dto, req)
   }
 
   @Post("import/courses")
   @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
-  importCourses(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
-    return this.svc.importCourses(dto, {
-      actorId: req?.user?.userId ?? null,
-      actorEmail: req?.user?.email ?? null,
-      actorRole: req?.user?.role ?? null,
-      campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
-      ip: req?.ip ?? null,
-    })
+  importCourses(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("COURSES", dto, req)
+  }
+
+  @Post("import/workbook")
+  @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN)
+  importWorkbook(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    return this.runEngineImport("FULL_WORKBOOK", dto, req)
   }
 
   @Post("import/students")
   @Roles(StaffRole.ADMIN, StaffRole.ACADEMIC_ADMIN, StaffRole.STUDENT_SERVICE_ADMIN)
-  importStudents(@Body() dto: ImportStudentSheetDto, @Req() req: AuthenticatedReq) {
-    return this.svc.importStudents(dto, {
+  importStudents(@Body() dto: ImportFileInput, @Req() req: AuthenticatedReq) {
+    const actor = {
       actorId: req?.user?.userId ?? null,
       actorEmail: req?.user?.email ?? null,
       actorRole: req?.user?.role ?? null,
       campusId: req?.scope?.campusId ?? req?.user?.campusId ?? null,
       ip: req?.ip ?? null,
-    })
+    }
+    return dto.dryRun !== false
+      ? this.importEngine.dryRun("STUDENTS", dto, actor)
+      : this.importEngine.commit("STUDENTS", dto, actor)
   }
 
   @Post("years/:id/terms") createTerm(@Param("id") id: string, @Body() dto: CreateTermDto) { return this.svc.createTerm(id, dto) }

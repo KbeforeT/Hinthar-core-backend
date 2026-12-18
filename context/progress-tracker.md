@@ -111,3 +111,6 @@ Captured from the `shvrku/Hinthar-SMS` comparison and product review (2026-12-14
    - **Internal Staff Exam Tools (`apps/internal-admin`)**: O-Level Exam Timetable `DRAFT → CONFIRMED` publisher and IAL `PearsonExamEntry` registration screen.
 3. **Incremental Tech-Debt Remediation**:
    - Split `academics.service.ts` (`EX-04`) and `TeacherCohortWorkspace.tsx` (`FX-01`) into BuilderPros feature slices when next touched, and migrate `String` calendar dates (`EX-01`).
+
+## 2026-12-18 - Import Engine & UX Cleanup (P0-P2)
+- Completed P0 (ImportBatch/ImportRow schema, ImportEngineService, Safe Student Import, Drawer, ImportDrawer, Data Imports hub, student entity-history), P1 (CalendarEvent schema & CRUD, all structure/timetable/full-workbook imports, /academic/years vs /academic/calendar split), and P2 (Not Arrived & Quick-Peek drawers, Student Information status filters, helper-text sweep, Audit Log filters/links, canonical route redirects).

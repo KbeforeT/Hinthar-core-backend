@@ -85,6 +85,11 @@ model Course {
   exams              Exam[]
   subjectEnrollments StudentSubjectEnrollment[]
   deletedAt          DateTime?
+  createdBy          String?
+  updatedBy          String?
+  lastImportBatchId  String?
+  lastImportRow      Int?
+  lastImportBatch    ImportBatch?               @relation("CourseImportBatch", fields: [lastImportBatchId], references: [id], onDelete: SetNull)
   createdAt          DateTime                   @default(now())
 }
 
@@ -131,6 +136,7 @@ model Campus {
   exams              Exam[]
   announcements      Announcement[]
   studentNotices     StudentNotice[]
+  calendarEvents     CalendarEvent[]
   deletedAt          DateTime?
   createdAt        DateTime          @default(now())
 }
@@ -160,6 +166,11 @@ model ClassGroup {
   exams              Exam[]
   announcements      Announcement[]
   deletedAt          DateTime?
+  createdBy          String?
+  updatedBy          String?
+  lastImportBatchId  String?
+  lastImportRow      Int?
+  lastImportBatch    ImportBatch?               @relation("ClassGroupImportBatch", fields: [lastImportBatchId], references: [id], onDelete: SetNull)
 
   @@index([academicYearId])
   @@index([academicYearId, levelId])
@@ -215,6 +226,11 @@ model Student {
   notifications             Notification[]
   pushTokens                DevicePushToken[]
   studentNotices            StudentNotice[]
+  createdBy                 String?
+  updatedBy                 String?
+  lastImportBatchId         String?
+  lastImportRow             Int?
+  lastImportBatch           ImportBatch?               @relation("StudentImportBatch", fields: [lastImportBatchId], references: [id], onDelete: SetNull)
 }
 
 model Parent {
@@ -226,8 +242,13 @@ model Parent {
   students      Student[]
   notifications Notification[]
   pushTokens    DevicePushToken[]
-  deletedAt     DateTime?
-  createdAt     DateTime          @default(now())
+  deletedAt         DateTime?
+  createdBy         String?
+  updatedBy         String?
+  lastImportBatchId String?
+  lastImportRow     Int?
+  lastImportBatch   ImportBatch?      @relation("ParentImportBatch", fields: [lastImportBatchId], references: [id], onDelete: SetNull)
+  createdAt         DateTime          @default(now())
 }
 
 model ClassEnrollment {
@@ -308,6 +329,11 @@ model Teacher {
   pushTokens                DevicePushToken[]
   campus                    Campus?                    @relation(fields: [campusId], references: [id], onDelete: SetNull)
   levelRates                TeacherLevelRate[]
+  createdBy                 String?
+  updatedBy                 String?
+  lastImportBatchId         String?
+  lastImportRow             Int?
+  lastImportBatch           ImportBatch?               @relation("TeacherImportBatch", fields: [lastImportBatchId], references: [id], onDelete: SetNull)
 }
 
 model TeacherLevelRate {
@@ -483,6 +509,12 @@ model AcademicYear {
   exams               Exam[]
   feeStructures       FeeStructure[]
   invoices            StudentInvoice[]
+  calendarEvents      CalendarEvent[]
+  createdBy           String?
+  updatedBy           String?
+  lastImportBatchId   String?
+  lastImportRow       Int?
+  lastImportBatch     ImportBatch?               @relation("AcademicYearImportBatch", fields: [lastImportBatchId], references: [id], onDelete: SetNull)
   createdAt           DateTime                   @default(now())
 }
 
@@ -492,8 +524,13 @@ model Term {
   name           String
   startDate      String
   endDate        String
-  deletedAt      DateTime?
-  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  deletedAt         DateTime?
+  createdBy         String?
+  updatedBy         String?
+  lastImportBatchId String?
+  lastImportRow     Int?
+  lastImportBatch   ImportBatch? @relation("TermImportBatch", fields: [lastImportBatchId], references: [id], onDelete: SetNull)
+  academicYear      AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
 
   @@unique([academicYearId, name])
 }
@@ -564,15 +601,97 @@ model EnrollmentSnapshot {
 }
 
 model ImportBatch {
-  id          String                     @id @default(cuid())
-  type        String
-  fileName    String?
-  importedBy  String?
-  rowCount    Int                        @default(0)
-  errorCount  Int                        @default(0)
-  createdAt   DateTime                   @default(now())
-  studentRows StudentSessionAttendance[]
-  teacherRows TeacherSessionAttendance[]
+  id              String                     @id @default(cuid())
+  type            String
+  kind            String                     @default("LEGACY")
+  status          String                     @default("COMMITTED")
+  fileName        String?
+  fileHash        String?
+  templateVersion String?
+  academicYearId  String?
+  campusId        String?
+  parentBatchId   String?
+  importedBy      String?
+  importedById    Int?
+  importedByEmail String?
+  rowCount        Int                        @default(0)
+  createdCount    Int                        @default(0)
+  updatedCount    Int                        @default(0)
+  skippedCount    Int                        @default(0)
+  errorCount      Int                        @default(0)
+  optionsJson     String?
+  idempotencyKey  String?
+  startedAt       DateTime?
+  committedAt     DateTime?
+  revertedAt      DateTime?
+  revertedBy      String?
+  createdAt       DateTime                   @default(now())
+  parentBatch     ImportBatch?               @relation("BatchHierarchy", fields: [parentBatchId], references: [id], onDelete: SetNull)
+  childBatches    ImportBatch[]              @relation("BatchHierarchy")
+  rows            ImportRow[]
+  studentRows     StudentSessionAttendance[]
+  teacherRows     TeacherSessionAttendance[]
+  students        Student[]                  @relation("StudentImportBatch")
+  parents         Parent[]                   @relation("ParentImportBatch")
+  teachers        Teacher[]                  @relation("TeacherImportBatch")
+  academicYears   AcademicYear[]             @relation("AcademicYearImportBatch")
+  terms           Term[]                     @relation("TermImportBatch")
+  classGroups     ClassGroup[]               @relation("ClassGroupImportBatch")
+  courses         Course[]                   @relation("CourseImportBatch")
+  calendarEvents  CalendarEvent[]            @relation("CalendarEventImportBatch")
+
+  @@index([kind, status, createdAt])
+  @@index([idempotencyKey])
+  @@index([academicYearId])
+  @@index([parentBatchId])
+}
+
+model ImportRow {
+  id                String      @id @default(cuid())
+  batchId           String
+  rowNumber         Int
+  sheetName         String?
+  entityType        String
+  entityId          String?
+  action            String
+  status            String
+  message           String?
+  changedFieldsJson String?
+  beforeJson        String?
+  afterJson         String?
+  createdAt         DateTime    @default(now())
+  batch             ImportBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([batchId, rowNumber])
+  @@index([batchId, status])
+  @@index([entityType, entityId])
+}
+
+model CalendarEvent {
+  id                  String       @id @default(cuid())
+  academicYearId      String
+  campusId            String?
+  type                String
+  title               String
+  startDate           String
+  endDate             String
+  allDay              Boolean      @default(true)
+  startTime           String?
+  endTime             String?
+  notes               String?
+  sourceImportBatchId String?
+  sourceRow           Int?
+  createdBy           String?
+  updatedBy           String?
+  deletedAt           DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  academicYear        AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  campus              Campus?      @relation(fields: [campusId], references: [id], onDelete: SetNull)
+  sourceImportBatch   ImportBatch? @relation("CalendarEventImportBatch", fields: [sourceImportBatchId], references: [id], onDelete: SetNull)
+
+  @@index([academicYearId, startDate])
+  @@index([type])
 }
 
 model StudentSessionAttendance {

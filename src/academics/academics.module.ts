@@ -13,10 +13,25 @@ import { AcademicsTeacherSessionsService } from "./academics-teacher-sessions.se
 import { AcademicsTeachersService } from "./academics-teachers.service"
 import { AcademicsWorkflowService } from "./academics-workflow.service"
 import { AcademicsYearsService } from "./academics-years.service"
+import { CalendarEventsController } from "./calendar-events.controller"
+import { CalendarEventsService } from "./calendar-events.service"
+import { ImportBatchesController } from "./import-engine/import-batches.controller"
+import { ImportEngineService } from "./import-engine/import-engine.service"
+import {
+  AcademicYearsImportHandler,
+  CalendarEventsImportHandler,
+  ClassesImportHandler,
+  CoursesImportHandler,
+  TeachersImportHandler,
+  TermsImportHandler,
+} from "./import-engine/structure-import.handlers"
+import { StudentImportHandler } from "./import-engine/student-import.handler"
+import { TimetableImportHandler } from "./import-engine/timetable-import.handler"
+import { FullWorkbookImportHandler } from "./import-engine/workbook-import.handler"
 
 @Module({
   imports: [TeachingHoursModule],
-  controllers: [AcademicsController],
+  controllers: [AcademicsController, ImportBatchesController, CalendarEventsController],
   providers: [
     AcademicsYearsService,
     AcademicsSheetsService,
@@ -30,6 +45,17 @@ import { AcademicsYearsService } from "./academics-years.service"
     AcademicsReportsService,
     AcademicsWorkflowService,
     AcademicsService,
+    CalendarEventsService,
+    ImportEngineService,
+    StudentImportHandler,
+    AcademicYearsImportHandler,
+    TermsImportHandler,
+    CalendarEventsImportHandler,
+    ClassesImportHandler,
+    CoursesImportHandler,
+    TeachersImportHandler,
+    TimetableImportHandler,
+    FullWorkbookImportHandler,
   ],
   exports: [
     AcademicsService,
@@ -37,6 +63,7 @@ import { AcademicsYearsService } from "./academics-years.service"
     AcademicsSheetExportService,
     AcademicsSheetImportService,
     AcademicsBulkImportService,
+    ImportEngineService,
   ],
 })
 export class AcademicsModule {}
