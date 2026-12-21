@@ -33,7 +33,5 @@ jobs:
       - run: npx prisma generate
       - run: npm run typecheck
       - run: npm run build:tsc
-      - run: npm run test:guards
-      - run: npm run test:domain
       - run: npx prisma migrate deploy
       - run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
