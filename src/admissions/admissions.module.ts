@@ -1,6 +1,365 @@
-import { Module } from "@nestjs/common"
-import { AdmissionsController } from "./admissions.controller"
-import { AdmissionsService } from "./admissions.service"
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  Get,
+  Injectable,
+  Module,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from "@nestjs/common"
+import { ApiTags } from "@nestjs/swagger"
+import { ApplicationStatus, EnrollmentStatus, PlacementApprovalStatus, UserRole } from "@prisma/client"
+import bcrypt from "bcryptjs"
+import { randomUUID } from "crypto"
+import { Type } from "class-transformer"
+import {
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Min,
+  ValidateNested,
+} from "class-validator"
+import { AuthUser, JwtAuthGuard } from "../common/jwt-auth.guard"
+import { Roles } from "../common/roles.decorator"
+import { RolesGuard } from "../common/roles.guard"
+import { PrismaService } from "../prisma/prisma.service"
+
+export class CreateQuestionDto {
+  @IsString() @IsNotEmpty() levelId!: string
+  @IsString() @IsNotEmpty() majorId!: string
+  @IsString() @IsNotEmpty() questionText!: string
+  @IsString() @IsNotEmpty() optionA!: string
+  @IsString() @IsNotEmpty() optionB!: string
+  @IsString() @IsNotEmpty() optionC!: string
+  @IsString() @IsNotEmpty() optionD!: string
+  @IsIn(["A", "B", "C", "D"]) correctOption!: "A" | "B" | "C" | "D"
+  @IsOptional() @IsInt() @Min(1) points?: number
+}
+
+export class AnswerDto {
+  @IsString() @IsNotEmpty() questionId!: string
+  @IsIn(["A", "B", "C", "D"]) selectedOption!: "A" | "B" | "C" | "D"
+}
+
+export class SubmitPlacementDto {
+  @IsOptional() @IsString() studentId?: string
+  @IsString() @IsNotEmpty() applicantName!: string
+  @IsEmail() email!: string
+  @IsOptional() @IsString() phoneNumber?: string
+  @IsString() @IsNotEmpty() levelId!: string
+  @IsString() @IsNotEmpty() majorId!: string
+  @IsArray() @ValidateNested({ each: true }) @Type(() => AnswerDto) answers!: AnswerDto[]
+}
+
+export class ReviewPlacementDto {
+  @IsIn(["APPROVED", "REJECTED"]) approvalStatus!: "APPROVED" | "REJECTED"
+  @IsOptional() @IsString() resultReleaseDate?: string
+  @IsOptional() @IsString() reviewNote?: string
+}
+
+export class SubmitApplicationDto {
+  @IsString() @IsNotEmpty() placementTestId!: string
+  @IsOptional() @IsString() studentId?: string
+  @IsOptional() @IsBoolean() isOldStudent?: boolean
+  @IsOptional() @IsString() note?: string
+}
+
+export class ReviewApplicationDto {
+  @IsIn(["APPROVED", "REJECTED"]) status!: "APPROVED" | "REJECTED"
+  @IsString() @IsNotEmpty() batchId!: string
+  @IsOptional() @IsString() note?: string
+}
+
+@Injectable()
+export class AdmissionsService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  listQuestions(levelId?: string, majorId?: string, includeCorrect = false) {
+    return this.prisma.placementQuestion.findMany({
+      where: {
+        isActive: true,
+        ...(levelId ? { levelId } : {}),
+        ...(majorId ? { majorId } : {}),
+      },
+      select: {
+        id: true,
+        levelId: true,
+        majorId: true,
+        questionText: true,
+        optionA: true,
+        optionB: true,
+        optionC: true,
+        optionD: true,
+        points: true,
+        ...(includeCorrect ? { correctOption: true } : {}),
+      },
+      orderBy: { createdAt: "asc" },
+    })
+  }
+
+  createQuestion(dto: CreateQuestionDto) {
+    return this.prisma.placementQuestion.create({
+      data: {
+        levelId: dto.levelId,
+        majorId: dto.majorId,
+        questionText: dto.questionText.trim(),
+        optionA: dto.optionA.trim(),
+        optionB: dto.optionB.trim(),
+        optionC: dto.optionC.trim(),
+        optionD: dto.optionD.trim(),
+        correctOption: dto.correctOption,
+        points: dto.points ?? 1,
+      },
+    })
+  }
+
+  async submitPlacementTest(dto: SubmitPlacementDto) {
+    const questions = await this.prisma.placementQuestion.findMany({
+      where: { levelId: dto.levelId, majorId: dto.majorId, isActive: true },
+    })
+    if (!questions.length) {
+      throw new BadRequestException("No MCQ questions found for this level and major")
+    }
+    const qMap = new Map(questions.map((q) => [q.id, q]))
+    const maxScore = questions.reduce((sum, q) => sum + q.points, 0)
+    let totalScore = 0
+    const answerRows = dto.answers.map((a) => {
+      const q = qMap.get(a.questionId)
+      if (!q) throw new BadRequestException(`Invalid questionId: ${a.questionId}`)
+      const isCorrect = a.selectedOption === q.correctOption
+      if (isCorrect) totalScore += q.points
+      return { questionId: q.id, selectedOption: a.selectedOption, isCorrect }
+    })
+
+    const created = await this.prisma.placementTest.create({
+      data: {
+        studentId: dto.studentId ?? null,
+        applicantName: dto.applicantName.trim(),
+        email: dto.email.trim().toLowerCase(),
+        phoneNumber: dto.phoneNumber?.trim() || null,
+        levelId: dto.levelId,
+        majorId: dto.majorId,
+        totalScore,
+        maxScore,
+        approvalStatus: PlacementApprovalStatus.PENDING,
+        answers: { create: answerRows },
+      },
+    })
+
+    // Hide score/result from applicant until resultReleaseDate (Swimlane 1)
+    return {
+      id: created.id,
+      applicantName: created.applicantName,
+      takenAt: created.takenAt,
+      status: "SUBMITTED",
+      message: "Test submitted. Results will be announced on the result date.",
+    }
+  }
+
+  async getPublicResult(id: string) {
+    const test = await this.prisma.placementTest.findUnique({ where: { id } })
+    if (!test) throw new NotFoundException("Placement test not found")
+    const released = Boolean(test.resultReleaseDate && test.resultReleaseDate <= new Date())
+    if (!released) {
+      return {
+        id: test.id,
+        released: false,
+        resultReleaseDate: test.resultReleaseDate,
+        message: "Result not released yet.",
+      }
+    }
+    return {
+      id: test.id,
+      released: true,
+      resultReleaseDate: test.resultReleaseDate,
+      totalScore: test.totalScore,
+      maxScore: test.maxScore,
+      approvalStatus: test.approvalStatus,
+    }
+  }
+
+  listPlacementTests(status?: PlacementApprovalStatus) {
+    return this.prisma.placementTest.findMany({
+      where: status ? { approvalStatus: status } : undefined,
+      include: { level: true, major: true, student: true, application: true },
+      orderBy: { createdAt: "desc" },
+    })
+  }
+
+  reviewPlacementTest(id: string, dto: ReviewPlacementDto, reviewerId: string) {
+    return this.prisma.placementTest.update({
+      where: { id },
+      data: {
+        approvalStatus: dto.approvalStatus as PlacementApprovalStatus,
+        resultReleaseDate: dto.resultReleaseDate ? new Date(dto.resultReleaseDate) : undefined,
+        reviewedById: reviewerId,
+        reviewedAt: new Date(),
+        reviewNote: dto.reviewNote?.trim() || null,
+      },
+    })
+  }
+
+  async submitApplication(dto: SubmitApplicationDto) {
+    const test = await this.prisma.placementTest.findUnique({
+      where: { id: dto.placementTestId },
+      include: { application: true },
+    })
+    if (!test) throw new NotFoundException("Placement test not found")
+    if (test.approvalStatus !== PlacementApprovalStatus.APPROVED) {
+      throw new BadRequestException("Placement test must be APPROVED by Academic first")
+    }
+    if (test.application) {
+      throw new ConflictException("Application already submitted for this placement test")
+    }
+    const studentId = dto.studentId ?? test.studentId ?? null
+    const isOldStudent = dto.isOldStudent ?? Boolean(studentId)
+    return this.prisma.application.create({
+      data: {
+        placementTestId: test.id,
+        studentId,
+        isOldStudent,
+        status: ApplicationStatus.PENDING,
+        note: dto.note?.trim() || null,
+      },
+    })
+  }
+
+  async reviewApplication(id: string, dto: ReviewApplicationDto, processorId: string) {
+    const app = await this.prisma.application.findUnique({
+      where: { id },
+      include: { placementTest: true, enrollment: true },
+    })
+    if (!app) throw new NotFoundException("Application not found")
+    if (app.enrollment) throw new ConflictException("Application already enrolled")
+
+    if (dto.status === "REJECTED") {
+      return this.prisma.application.update({
+        where: { id },
+        data: { status: ApplicationStatus.REJECTED, processedByUserId: processorId, reviewedAt: new Date() },
+      })
+    }
+
+    const batch = await this.prisma.batch.findUnique({ where: { id: dto.batchId } })
+    if (!batch) throw new NotFoundException("Target batch not found")
+
+    return this.prisma.$transaction(async (tx) => {
+      let studentId = app.studentId
+      if (!studentId) {
+        const tempHash = await bcrypt.hash(randomUUID(), 10)
+        const code = `STU-${Date.now().toString(36).toUpperCase()}`
+        const user = await tx.user.create({
+          data: {
+            role: UserRole.STUDENT,
+            name: app.placementTest.applicantName,
+            username: code.toLowerCase(),
+            email: app.placementTest.email,
+            phoneNumber: app.placementTest.phoneNumber,
+            passwordHash: tempHash,
+          },
+        })
+        const student = await tx.student.create({
+          data: {
+            userId: user.id,
+            studentCode: code,
+            qrCode: randomUUID(),
+            firstEnrolledDate: new Date(),
+          },
+        })
+        studentId = student.id
+      }
+
+      // Non-destructive: always insert a NEW Enrollment row preserving old history
+      const enrollment = await tx.enrollment.create({
+        data: {
+          studentId,
+          applicationId: app.id,
+          batchId: batch.id,
+          levelId: batch.levelId,
+          majorId: app.placementTest.majorId,
+          status: EnrollmentStatus.ACTIVE,
+        },
+      })
+
+      const updatedApp = await tx.application.update({
+        where: { id: app.id },
+        data: {
+          studentId,
+          status: ApplicationStatus.APPROVED,
+          processedByUserId: processorId,
+          reviewedAt: new Date(),
+        },
+      })
+
+      return { application: updatedApp, enrollment }
+    })
+  }
+}
+
+@ApiTags("admissions")
+@Controller("admissions")
+export class AdmissionsController {
+  constructor(private readonly admissions: AdmissionsService) {}
+
+  @Get("placement-questions/public")
+  listPublicQuestions(@Query("levelId") levelId?: string, @Query("majorId") majorId?: string) {
+    return this.admissions.listQuestions(levelId, majorId, false)
+  }
+
+  @Post("placement-tests/submit")
+  submitPlacement(@Body() dto: SubmitPlacementDto) {
+    return this.admissions.submitPlacementTest(dto)
+  }
+
+  @Get("placement-tests/:id/result")
+  publicResult(@Param("id") id: string) {
+    return this.admissions.getPublicResult(id)
+  }
+
+  @Post("applications")
+  submitApplication(@Body() dto: SubmitApplicationDto) {
+    return this.admissions.submitApplication(dto)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ACADEMIC)
+  @Post("placement-questions")
+  createQuestion(@Body() dto: CreateQuestionDto) {
+    return this.admissions.createQuestion(dto)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE)
+  @Get("placement-tests")
+  listTests(@Query("status") status?: PlacementApprovalStatus) {
+    return this.admissions.listPlacementTests(status)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ACADEMIC)
+  @Patch("placement-tests/:id/review")
+  reviewTest(@Param("id") id: string, @Body() dto: ReviewPlacementDto, @Req() req: { user: AuthUser }) {
+    return this.admissions.reviewPlacementTest(id, dto, req.user.id)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.STUDENT_SERVICE)
+  @Patch("applications/:id/review")
+  reviewApplication(@Param("id") id: string, @Body() dto: ReviewApplicationDto, @Req() req: { user: AuthUser }) {
+    return this.admissions.reviewApplication(id, dto, req.user.id)
+  }
+}
 
 @Module({
   controllers: [AdmissionsController],
