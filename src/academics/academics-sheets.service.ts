@@ -364,7 +364,7 @@ export class AcademicsSheetsService {
         )
         const address = enr.student.address ?? null
         const remark = enr.remark ?? enr.notes ?? enr.student.remark ?? null
-        const guardianName = enr.student.parent?.name ?? enr.student.guardianContact ?? null
+        const guardianName = enr.student.parent?.name ?? null
         const guardianPhone = enr.student.parent?.phone ?? enr.student.phone ?? null
 
         const statusChangedAt =
@@ -617,7 +617,7 @@ export class AcademicsSheetsService {
           subjectHistory,
           address: enr.student.address || "",
           remark: enr.remark ?? enr.notes ?? enr.student.remark ?? "",
-          guardianName: enr.student.parent?.name ?? enr.student.guardianContact ?? "",
+          guardianName: enr.student.parent?.name ?? "",
           guardianPhone: enr.student.parent?.phone ?? enr.student.phone ?? "",
           status,
           statusChangedAt: (enr.statusChangedAt ?? enr.student.statusChangedAt)?.toISOString() ?? null,

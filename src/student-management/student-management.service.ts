@@ -175,13 +175,7 @@ export class StudentManagementService {
     }
 
     let parentId: string | null = dto.parentId?.trim() || null
-    let syncedGuardianContact = dto.guardianContact?.trim() || null
-    if (parentId) {
-      const linkedParent = await this.prisma.parent.findUnique({ where: { id: parentId } })
-      if (linkedParent && !syncedGuardianContact) {
-        syncedGuardianContact = linkedParent.phone || linkedParent.name || null
-      }
-    } else if (dto.parentCode?.trim() || dto.parentName?.trim()) {
+    if (!parentId && (dto.parentCode?.trim() || dto.parentName?.trim())) {
       const pCode =
         dto.parentCode?.trim().toUpperCase() ||
         "PAR-" + Math.random().toString(36).substring(2, 8).toUpperCase()
@@ -228,7 +222,6 @@ export class StudentManagementService {
         remark: dto.remark?.trim() || null,
         dateOfBirth: dto.dateOfBirth?.trim() || null,
         enrollmentDate: dto.enrollmentDate?.trim() || null,
-        guardianContact: syncedGuardianContact,
         examCandidateNumber: dto.examCandidateNumber?.trim() || null,
         academicYear: resolvedYear.academicYear,
         academicYearId: resolvedYear.academicYearId,
@@ -441,14 +434,6 @@ export class StudentManagementService {
               enrollmentDate:
                 typeof body.enrollmentDate === "string" && body.enrollmentDate.trim()
                   ? body.enrollmentDate.trim()
-                  : null,
-            }
-          : {}),
-        ...("guardianContact" in (body || {})
-          ? {
-              guardianContact:
-                typeof body.guardianContact === "string" && body.guardianContact.trim()
-                  ? body.guardianContact.trim()
                   : null,
             }
           : {}),

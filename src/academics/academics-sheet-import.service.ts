@@ -497,7 +497,6 @@ export class AcademicsSheetImportService {
               name: row.studentName,
               address: row.address || null,
               remark: row.remark || null,
-              guardianContact: row.guardian || null,
               academicYear: year.label,
               academicYearId: year.id,
               levelId: targetClass?.levelId ?? null,
@@ -533,7 +532,6 @@ export class AcademicsSheetImportService {
             data: {
               ...(row.address ? { address: row.address } : {}),
               ...(row.remark ? { remark: row.remark } : {}),
-              ...(row.guardian ? { guardianContact: row.guardian } : {}),
               ...(year.isCurrent
                 ? {
                     academicYear: year.label,

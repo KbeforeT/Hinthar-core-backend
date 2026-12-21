@@ -408,7 +408,7 @@ export class ReportsDetailService {
           name: row.student.name,
           classLabel: cls ? `${cls.classCode} - ${cls.title}` : row.student.className || "-",
           parentName: row.student.parent?.name ?? null,
-          parentPhone: row.student.parent?.phone ?? row.student.guardianContact ?? null,
+          parentPhone: row.student.parent?.phone ?? null,
           absentDates: new Set<string>(),
           absentSessionCount: 0,
         }

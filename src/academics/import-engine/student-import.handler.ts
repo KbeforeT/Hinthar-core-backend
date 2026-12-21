@@ -192,7 +192,7 @@ export class StudentImportHandler implements ImportKindHandler, OnModuleInit {
 
           const candidates = students.filter((s: any) => {
             const nameMatch = normKey(s.name) === normKey(fullName)
-            const pDigits = normalizePhoneDigits(s.parent?.phone ?? s.guardianContact)
+            const pDigits = normalizePhoneDigits(s.parent?.phone)
             const phoneMatch = pDigits && pDigits === gPhoneDigits
             const levelMatch = !cLevel.value || normKey(s.level?.title) === normKey(cLevel.value)
             return nameMatch && phoneMatch && levelMatch
@@ -288,7 +288,6 @@ export class StudentImportHandler implements ImportKindHandler, OnModuleInit {
               academicYearId: matchedStudent.academicYearId,
               academicYear: matchedStudent.academicYear,
               parentId: matchedStudent.parentId,
-              guardianContact: matchedStudent.guardianContact,
               isFrozen: matchedStudent.isFrozen,
               accountStatus: matchedStudent.accountStatus,
               lastImportBatchId: matchedStudent.lastImportBatchId ?? null,
@@ -466,10 +465,6 @@ export class StudentImportHandler implements ImportKindHandler, OnModuleInit {
                 ? false
                 : (item.matchedStudent?.isFrozen ?? false)
           const nextAccountStatus = f.status ?? item.matchedStudent?.accountStatus ?? "ACTIVE"
-          const legacyGuardian = resolveMerge(
-            f.guardianPhone || f.guardianName,
-            item.matchedStudent?.guardianContact,
-          )
 
           let studentRecord: any
           if (item.matchedStudent) {
@@ -487,7 +482,6 @@ export class StudentImportHandler implements ImportKindHandler, OnModuleInit {
                 academicYearId: finalYearId,
                 academicYear: finalYearLabel,
                 parentId,
-                guardianContact: legacyGuardian,
                 enrollmentDate: f.enrollmentDate || item.matchedStudent.enrollmentDate,
                 isFrozen: nextFrozen,
                 accountStatus: nextAccountStatus,
@@ -512,7 +506,6 @@ export class StudentImportHandler implements ImportKindHandler, OnModuleInit {
                 academicYearId: finalYearId,
                 academicYear: finalYearLabel,
                 parentId,
-                guardianContact: legacyGuardian,
                 enrollmentDate: f.enrollmentDate || todayStr,
                 isFrozen: nextFrozen,
                 accountStatus: nextAccountStatus,

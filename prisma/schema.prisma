@@ -30,11 +30,13 @@ model StaffUser {
   campus       Campus?   @relation(fields: [campusId], references: [id], onDelete: SetNull)
   isActive        Boolean        @default(true)
   tokenVersion    Int            @default(1)
-  inviteTokenHash String?        @unique
-  inviteExpiresAt DateTime?
-  refreshTokens   RefreshToken[]
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  inviteTokenHash        String?         @unique
+  inviteExpiresAt        DateTime?
+  refreshTokens          RefreshToken[]
+  reviewedPlacementTests PlacementTest[] @relation("PlacementReviewer")
+  processedApplications  Application[]   @relation("ApplicationProcessor")
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
 }
 
 model RefreshToken {
@@ -65,6 +67,8 @@ model AcademicLevel {
   feeStructures      FeeStructure[]
   announcements      Announcement[]
   teacherLevelRates  TeacherLevelRate[]
+  placementQuestions PlacementQuestion[]
+  placementTests     PlacementTest[]
   createdAt          DateTime     @default(now())
 }
 
@@ -103,6 +107,8 @@ model Major {
   courses     Course[]       @relation("MajorCourses")
   students           Student[]
   studentEnrollments StudentEnrollment[]
+  placementQuestions PlacementQuestion[]
+  placementTests     PlacementTest[]
   createdAt          DateTime  @default(now())
 }
 
@@ -186,7 +192,6 @@ model Student {
   remark                    String?
   dateOfBirth               String?
   enrollmentDate            String?
-  guardianContact           String?
   examCandidateNumber       String?
   academicYear              String?
   academicYearId            String?
@@ -226,6 +231,8 @@ model Student {
   notifications             Notification[]
   pushTokens                DevicePushToken[]
   studentNotices            StudentNotice[]
+  placementTests            PlacementTest[]
+  applications              Application[]
   createdBy                 String?
   updatedBy                 String?
   lastImportBatchId         String?
@@ -287,6 +294,7 @@ model StudentEnrollment {
   statusChangedBy    String?
   enrolledAt         DateTime                   @default(now())
   promotedFromId     String?
+  applicationId      String?                    @unique
   notes              String?
   deletedAt          DateTime?
   createdAt          DateTime                   @default(now())
@@ -297,6 +305,7 @@ model StudentEnrollment {
   level              AcademicLevel?             @relation(fields: [levelId], references: [id], onDelete: SetNull)
   classGroup         ClassGroup?                @relation(fields: [classId], references: [id], onDelete: SetNull)
   major              Major?                     @relation(fields: [majorId], references: [id], onDelete: SetNull)
+  application        Application?               @relation(fields: [applicationId], references: [id], onDelete: SetNull)
   subjectEnrollments StudentSubjectEnrollment[]
   snapshot           EnrollmentSnapshot?
 
@@ -1093,4 +1102,101 @@ model PeriodRecord {
   @@unique([subjectType, subjectId, periodType, periodKey])
   @@index([periodKey, subjectType])
   @@index([academicYearId, periodType, periodKey])
+}
+
+// ===== ONLINE MCQ PLACEMENT TEST & NON-DESTRUCTIVE APPLICATION =====
+
+enum PlacementApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model PlacementQuestion {
+  id            String                @id @default(cuid())
+  levelId       String
+  majorId       String
+  questionText  String
+  optionA       String
+  optionB       String
+  optionC       String
+  optionD       String
+  correctOption String
+  points        Int                   @default(1)
+  isActive      Boolean               @default(true)
+  deletedAt     DateTime?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  level         AcademicLevel         @relation(fields: [levelId], references: [id], onDelete: Restrict)
+  major         Major                 @relation(fields: [majorId], references: [id], onDelete: Restrict)
+  answers       PlacementTestAnswer[]
+
+  @@index([levelId, majorId, isActive])
+}
+
+model PlacementTest {
+  id             String                  @id @default(cuid())
+  studentId      Int?                    // Nullable: set only if returning student
+  applicantName  String
+  email          String
+  phoneNumber    String?
+  levelId        String
+  majorId        String
+  takenAt        DateTime                @default(now())
+  totalScore     Int                     @default(0)
+  maxScore       Int                     @default(0)
+  approvalStatus    PlacementApprovalStatus @default(PENDING)
+  resultReleaseDate DateTime?
+  reviewedById      Int?
+  reviewedAt     DateTime?
+  reviewNote     String?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  student        Student?                @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  level          AcademicLevel           @relation(fields: [levelId], references: [id], onDelete: Restrict)
+  major          Major                   @relation(fields: [majorId], references: [id], onDelete: Restrict)
+  reviewedBy     StaffUser?              @relation("PlacementReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  answers        PlacementTestAnswer[]
+  application    Application?
+
+  @@index([levelId, majorId, approvalStatus])
+  @@index([studentId])
+}
+
+model PlacementTestAnswer {
+  id              String            @id @default(cuid())
+  placementTestId String
+  questionId      String
+  selectedOption  String
+  isCorrect       Boolean
+  placementTest   PlacementTest     @relation(fields: [placementTestId], references: [id], onDelete: Cascade)
+  question        PlacementQuestion @relation(fields: [questionId], references: [id], onDelete: Restrict)
+
+  @@unique([placementTestId, questionId])
+}
+
+model Application {
+  id                String            @id @default(cuid())
+  placementTestId   String            @unique
+  studentId         Int?              // Nullable: links existing Student so history is never overwritten
+  processedByUserId Int?
+  isOldStudent      Boolean           @default(false)
+  status            ApplicationStatus @default(PENDING)
+  note              String?
+  submittedDate     DateTime          @default(now())
+  reviewedAt        DateTime?
+  updatedAt         DateTime          @updatedAt
+  placementTest     PlacementTest     @relation(fields: [placementTestId], references: [id], onDelete: Restrict)
+  student           Student?          @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  processedBy       StaffUser?        @relation("ApplicationProcessor", fields: [processedByUserId], references: [id], onDelete: SetNull)
+  enrollment        StudentEnrollment?
+
+  @@index([status, submittedDate])
+  @@index([studentId])
 }

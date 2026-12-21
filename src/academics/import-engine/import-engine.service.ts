@@ -562,7 +562,6 @@ export class ImportEngineService {
             academicYearId: (before.academicYearId as string | null) ?? null,
             academicYear: (before.academicYear as string | null) ?? null,
             parentId: (before.parentId as string | null) ?? null,
-            guardianContact: (before.guardianContact as string | null) ?? null,
             isFrozen: typeof before.isFrozen === "boolean" ? before.isFrozen : cur.isFrozen,
             accountStatus: typeof before.accountStatus === "string" ? before.accountStatus : cur.accountStatus,
             lastImportBatchId: (before.lastImportBatchId as string | null) ?? null,
