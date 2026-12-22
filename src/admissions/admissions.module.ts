@@ -211,6 +211,18 @@ export class AdmissionsService {
     })
   }
 
+  listApplications(status?: ApplicationStatus) {
+    return this.prisma.application.findMany({
+      where: status ? { status } : undefined,
+      include: {
+        placementTest: { include: { level: true, major: true } },
+        student: { include: { user: { select: { id: true, name: true, email: true } } } },
+        enrollment: { include: { batch: true, level: true, major: true } },
+      },
+      orderBy: { submittedDate: "desc" },
+    })
+  }
+
   async submitApplication(dto: SubmitApplicationDto) {
     const test = await this.prisma.placementTest.findUnique({
       where: { id: dto.placementTestId },
@@ -351,6 +363,13 @@ export class AdmissionsController {
   @Patch("placement-tests/:id/review")
   reviewTest(@Param("id") id: string, @Body() dto: ReviewPlacementDto, @Req() req: { user: AuthUser }) {
     return this.admissions.reviewPlacementTest(id, dto, req.user.id)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.STUDENT_SERVICE, UserRole.ACADEMIC)
+  @Get("applications")
+  listApplications(@Query("status") status?: ApplicationStatus) {
+    return this.admissions.listApplications(status)
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

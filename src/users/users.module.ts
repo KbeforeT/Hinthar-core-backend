@@ -192,6 +192,32 @@ export class UsersService {
     return updated
   }
 
+  listParents() {
+    return this.prisma.parent.findMany({
+      include: {
+        user: { select: { id: true, name: true, email: true, phoneNumber: true } },
+        students: {
+          include: { user: { select: { id: true, name: true, email: true } } },
+        },
+      },
+      orderBy: { id: "desc" },
+    })
+  }
+
+  listStudents() {
+    return this.prisma.student.findMany({
+      include: {
+        user: { select: { id: true, name: true, email: true, phoneNumber: true } },
+        parent: { include: { user: { select: { id: true, name: true, phoneNumber: true } } } },
+        enrollments: {
+          include: { batch: true, level: true, major: true },
+          orderBy: { enrolledAt: "desc" },
+        },
+      },
+      orderBy: { studentCode: "asc" },
+    })
+  }
+
   listNotifications(userId: string) {
     return this.prisma.notification.findMany({
       where: { userId },
@@ -235,6 +261,18 @@ export class UsersController {
   @Post("campuses")
   createCampus(@Body() dto: CreateCampusDto, @Req() req: { user: AuthUser }) {
     return this.usersService.createCampus(dto, req.user.id)
+  }
+
+  @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE, UserRole.ACADEMIC)
+  @Get("parents")
+  listParents() {
+    return this.usersService.listParents()
+  }
+
+  @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE, UserRole.ACADEMIC, UserRole.FINANCE)
+  @Get("students")
+  listStudents() {
+    return this.usersService.listStudents()
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE)
