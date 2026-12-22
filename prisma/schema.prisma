@@ -80,6 +80,7 @@ model User {
   updatedAt    DateTime  @updatedAt
 
   refreshTokens          RefreshToken[]
+  loginOtps              LoginOtp[]
   actionLogs             ActionLog[]
   notifications          Notification[]
   parentProfile          Parent?
@@ -102,6 +103,19 @@ model RefreshToken {
   createdAt DateTime  @default(now())
 
   @@index([userId])
+}
+
+model LoginOtp {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId, createdAt])
 }
 
 model ActionLog {

@@ -29,6 +29,30 @@ export class GeneratePayrollDto {
   @IsString() @IsNotEmpty() payPeriodEnd!: string   // "YYYY-MM-DD"
 }
 
+/**
+ * v1 Shwe Padauk cutoff rule: 26th of previous month to 25th of target YYYY-MM.
+ */
+function resolveWindow(month?: string, mode?: string, from?: string, to?: string) {
+  if (from && to) return { from, to, mode: "CUSTOM" }
+  const target = month && /^\d{4}-\d{2}$/.test(month) ? month : new Date().toISOString().slice(0, 7)
+  const [y, m] = target.split("-").map(Number)
+  if (mode === "CUTOFF_26_25") {
+    const prevY = m === 1 ? y - 1 : y
+    const prevM = m === 1 ? 12 : m - 1
+    return {
+      from: `${prevY}-${String(prevM).padStart(2, "0")}-26`,
+      to: `${y}-${String(m).padStart(2, "0")}-25`,
+      mode: "CUTOFF_26_25",
+    }
+  }
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate()
+  return {
+    from: `${y}-${String(m).padStart(2, "0")}-01`,
+    to: `${y}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+    mode: "CALENDAR",
+  }
+}
+
 @Injectable()
 export class PayrollService {
   constructor(private readonly prisma: PrismaService) {}
@@ -52,24 +76,109 @@ export class PayrollService {
     })
   }
 
-  // Swimlane 8: Auto-sum professional teaching hours per LEVEL via Schedule -> Batch -> Level
+  // v1 Combined-Class Deduplication: merge sessions at the same (teacherId, sessionDate, startTime, endTime)
+  // so a teacher teaching K2B + K4 simultaneously is counted as EXACTLY 1 session for hours & payroll!
+  private deduplicateCombinedSessions<
+    T extends {
+      teacherId: string
+      sessionDate: string
+      teachingHours: unknown
+      schedule: { startTime: string; endTime: string; batch: { levelId: string; level: { levelCode: string; levelName: string } }; subject: { subjectName: string } }
+    },
+  >(rows: T[]) {
+    const seen = new Map<string, T>()
+    for (const row of rows) {
+      const slotKey = `${row.teacherId}|${row.sessionDate}|${row.schedule.startTime}|${row.schedule.endTime}`
+      if (!seen.has(slotKey)) {
+        seen.set(slotKey, row)
+      }
+    }
+    return [...seen.values()]
+  }
+
+  async getTeachingHours(params: {
+    teacherId?: string
+    month?: string
+    monthMode?: string
+    from?: string
+    to?: string
+  }) {
+    const window = resolveWindow(params.month, params.monthMode, params.from, params.to)
+    const raw = await this.prisma.teacherAttendance.findMany({
+      where: {
+        ...(params.teacherId ? { teacherId: params.teacherId } : {}),
+        sessionDate: { gte: window.from, lte: window.to },
+        status: { in: [TeacherAttendanceStatus.COMPLETED, TeacherAttendanceStatus.SUBBED] },
+      },
+      include: {
+        teacher: { include: { user: { select: { name: true } } } },
+        schedule: {
+          include: {
+            batch: { include: { level: true } },
+            subject: true,
+          },
+        },
+      },
+      orderBy: [{ sessionDate: "asc" }],
+    })
+
+    const deduped = this.deduplicateCombinedSessions(raw)
+    const byTeacher = new Map<
+      string,
+      {
+        teacherId: string
+        teacherName: string
+        totalSessions: number
+        totalHours: number
+        byLevel: Record<string, { levelCode: string; sessions: number; hours: number }>
+      }
+    >()
+
+    for (const row of deduped) {
+      const entry = byTeacher.get(row.teacherId) ?? {
+        teacherId: row.teacherId,
+        teacherName: row.teacher.user.name,
+        totalSessions: 0,
+        totalHours: 0,
+        byLevel: {},
+      }
+      const lvl = row.schedule.batch.level
+      const hrs = Number(row.teachingHours)
+      entry.totalSessions += 1
+      entry.totalHours += hrs
+      const lvlBucket = entry.byLevel[lvl.id] ?? { levelCode: lvl.levelCode, sessions: 0, hours: 0 }
+      lvlBucket.sessions += 1
+      lvlBucket.hours += hrs
+      entry.byLevel[lvl.id] = lvlBucket
+      byTeacher.set(row.teacherId, entry)
+    }
+
+    return {
+      window,
+      rawCount: raw.length,
+      deduplicatedSessionCount: deduped.length,
+      teachers: [...byTeacher.values()],
+    }
+  }
+
+  // Swimlane 8 + v1 dedup rule: Auto-sum deduplicated professional teaching hours per LEVEL
   async generatePayroll(dto: GeneratePayrollDto) {
-    const attendances = await this.prisma.teacherAttendance.findMany({
+    const raw = await this.prisma.teacherAttendance.findMany({
       where: {
         teacherId: dto.teacherId,
         sessionDate: { gte: dto.payPeriodStart, lte: dto.payPeriodEnd },
         status: { in: [TeacherAttendanceStatus.COMPLETED, TeacherAttendanceStatus.SUBBED] },
       },
       include: {
-        schedule: { include: { batch: true } },
+        schedule: { include: { batch: { include: { level: true } }, subject: true } },
       },
     })
 
-    if (!attendances.length) {
+    if (!raw.length) {
       throw new BadRequestException("No completed teaching sessions found in this period")
     }
 
-    // Group hours & session counts by Level
+    const attendances = this.deduplicateCombinedSessions(raw)
     const byLevel = new Map<string, { sessions: number; hours: number }>()
     for (const att of attendances) {
       const levelId = att.schedule.batch.levelId
@@ -79,8 +188,13 @@ export class PayrollService {
       byLevel.set(levelId, current)
     }
 
+    const periodEndDate = new Date(`${dto.payPeriodEnd}T23:59:59Z`)
     const rates = await this.prisma.teacherLevelRate.findMany({
-      where: { teacherId: dto.teacherId },
+      where: {
+        teacherId: dto.teacherId,
+        effectiveFrom: { lte: periodEndDate },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: periodEndDate } }],
+      },
       orderBy: { effectiveFrom: "desc" },
     })
 
@@ -98,7 +212,7 @@ export class PayrollService {
     for (const [levelId, agg] of byLevel.entries()) {
       const rate = rates.find((r) => r.levelId === levelId)
       if (!rate) {
-        throw new BadRequestException(`Missing TeacherLevelRate for levelId=${levelId}`)
+        throw new BadRequestException(`Missing active TeacherLevelRate for levelId=${levelId}`)
       }
       const subtotal = agg.hours * Number(rate.hourlyRate)
       totalHours += agg.hours
@@ -123,10 +237,7 @@ export class PayrollService {
       update: {
         totalTeachingHours: totalHours,
         totalPayrollAmount: totalAmount,
-        lines: {
-          deleteMany: {},
-          create: lines,
-        },
+        lines: { deleteMany: {}, create: lines },
       },
       create: {
         teacherId: dto.teacherId,
@@ -169,6 +280,18 @@ export class PayrollController {
   @Get("rates")
   listRates(@Query("teacherId") teacherId?: string) {
     return this.payroll.listRates(teacherId)
+  }
+
+  @Roles(UserRole.FINANCE, UserRole.STUDENT_SERVICE, UserRole.ACADEMIC, UserRole.TEACHER)
+  @Get("teaching-hours")
+  teachingHours(
+    @Query("teacherId") teacherId?: string,
+    @Query("month") month?: string,
+    @Query("monthMode") monthMode?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+  ) {
+    return this.payroll.getTeachingHours({ teacherId, month, monthMode, from, to })
   }
 
   @Roles(UserRole.FINANCE)

@@ -1,5 +1,7 @@
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   Injectable,
@@ -15,6 +17,21 @@ import { JwtAuthGuard } from "../common/jwt-auth.guard"
 import { Roles } from "../common/roles.decorator"
 import { RolesGuard } from "../common/roles.guard"
 import { PrismaService } from "../prisma/prisma.service"
+
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number)
+  return (h || 0) * 60 + (m || 0)
+}
+
+function autoComputeGrade(score: number): string {
+  if (score >= 90) return "A*"
+  if (score >= 80) return "A"
+  if (score >= 70) return "B"
+  if (score >= 60) return "C"
+  if (score >= 50) return "D"
+  if (score >= 40) return "E"
+  return "U"
+}
 
 export class CreateExamTimetableDto {
   @IsString() @IsNotEmpty() levelId!: string
@@ -38,7 +55,25 @@ export class EnterExamMarkDto {
 export class ExamsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  createTimetable(dto: CreateExamTimetableDto) {
+  // v1 Rule: prevent overlapping exam room bookings on the same date & time
+  async createTimetable(dto: CreateExamTimetableDto) {
+    if (toMinutes(dto.startTime) >= toMinutes(dto.endTime)) {
+      throw new BadRequestException("startTime must be before endTime")
+    }
+    const sameDay = await this.prisma.examTimetable.findMany({
+      where: { examDate: dto.examDate, classId: dto.classId },
+      include: { subject: true },
+    })
+    for (const ex of sameDay) {
+      const overlaps =
+        toMinutes(dto.startTime) < toMinutes(ex.endTime) &&
+        toMinutes(ex.startTime) < toMinutes(dto.endTime)
+      if (overlaps) {
+        throw new ConflictException(
+          `Room already booked for ${ex.subject.subjectName} exam (${ex.startTime}-${ex.endTime})`,
+        )
+      }
+    }
     return this.prisma.examTimetable.create({ data: dto })
   }
 
@@ -53,7 +88,9 @@ export class ExamsService {
     })
   }
 
+  // v1 Rule: auto-compute letter grade if not explicitly provided
   enterMark(dto: EnterExamMarkDto) {
+    const grade = dto.grade?.trim() || autoComputeGrade(dto.score)
     return this.prisma.examMark.upsert({
       where: {
         examTimetableId_studentId: {
@@ -63,7 +100,7 @@ export class ExamsService {
       },
       update: {
         score: dto.score,
-        grade: dto.grade ?? null,
+        grade,
         gradedByTeacherId: dto.gradedByTeacherId,
         gradedDate: new Date(),
       },
@@ -72,7 +109,7 @@ export class ExamsService {
         studentId: dto.studentId,
         gradedByTeacherId: dto.gradedByTeacherId,
         score: dto.score,
-        grade: dto.grade ?? null,
+        grade,
       },
     })
   }

@@ -1,5 +1,7 @@
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   Injectable,
@@ -11,11 +13,20 @@ import {
 } from "@nestjs/common"
 import { ApiTags } from "@nestjs/swagger"
 import { StudentAttendanceStatus, TeacherAttendanceStatus, UserRole } from "@prisma/client"
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString } from "class-validator"
+import { IsEnum, IsNotEmpty, IsNumber, IsString } from "class-validator"
 import { AuthUser, JwtAuthGuard } from "../common/jwt-auth.guard"
 import { Roles } from "../common/roles.decorator"
 import { RolesGuard } from "../common/roles.guard"
 import { PrismaService } from "../prisma/prisma.service"
+
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number)
+  return (h || 0) * 60 + (m || 0)
+}
+
+function overlaps(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  return toMinutes(aStart) < toMinutes(bEnd) && toMinutes(bStart) < toMinutes(aEnd)
+}
 
 export class CreateScheduleDto {
   @IsString() @IsNotEmpty() batchId!: string
@@ -46,8 +57,58 @@ export class MarkTeacherAttendanceDto {
 export class SchedulingService {
   constructor(private readonly prisma: PrismaService) {}
 
-  createSchedule(dto: CreateScheduleDto) {
-    return this.prisma.schedule.create({ data: dto })
+  // v1 Rule: prevent double-booking of room/teacher EXCEPT intentional combined-class sessions
+  // (same teacherId + dayOfWeek + startTime + endTime + subjectId across different batches/classes like K2B + K4)
+  async createSchedule(dto: CreateScheduleDto, actorId: string) {
+    if (toMinutes(dto.startTime) >= toMinutes(dto.endTime)) {
+      throw new BadRequestException("startTime must be before endTime")
+    }
+
+    const day = dto.dayOfWeek.trim().toUpperCase()
+    const existingOnDay = await this.prisma.schedule.findMany({
+      where: { dayOfWeek: day },
+      include: { batch: true, classRoom: true, subject: true },
+    })
+
+    for (const slot of existingOnDay) {
+      if (!overlaps(dto.startTime, dto.endTime, slot.startTime, slot.endTime)) continue
+
+      // Same batch overlapping time is always a conflict
+      if (slot.batchId === dto.batchId) {
+        throw new ConflictException(
+          `Batch ${slot.batch.batchCode} already has ${slot.subject.subjectName} from ${slot.startTime}-${slot.endTime}`,
+        )
+      }
+
+      // Check intentional combined-class rule
+      const isCombinedClass =
+        slot.teacherId === dto.teacherId &&
+        slot.subjectId === dto.subjectId &&
+        slot.startTime === dto.startTime &&
+        slot.endTime === dto.endTime
+
+      if (slot.teacherId === dto.teacherId && !isCombinedClass) {
+        throw new ConflictException(
+          `Teacher conflict with ${slot.subject.subjectName} (${slot.batch.batchCode}) ${slot.startTime}-${slot.endTime}`,
+        )
+      }
+
+      if (slot.classId === dto.classId && !isCombinedClass) {
+        throw new ConflictException(
+          `ClassRoom ${slot.classRoom.classCode} is booked for ${slot.subject.subjectName} (${slot.batch.batchCode}) ${slot.startTime}-${slot.endTime}`,
+        )
+      }
+    }
+
+    const created = await this.prisma.schedule.create({
+      data: { ...dto, dayOfWeek: day },
+    })
+    await this.prisma.actionLog
+      .create({
+        data: { userId: actorId, action: "CREATE_SCHEDULE", targetEntity: "SCHEDULE", targetId: created.id },
+      })
+      .catch(() => {})
+    return created
   }
 
   listSchedules(batchId?: string, teacherId?: string) {
@@ -64,6 +125,29 @@ export class SchedulingService {
       },
       orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
     })
+  }
+
+  // v1 Workflow: group combined-class schedules taught simultaneously by the same teacher
+  async listCombinedSchedules() {
+    const all = await this.listSchedules()
+    const groups = new Map<string, typeof all>()
+    for (const s of all) {
+      const key = `${s.teacherId}|${s.dayOfWeek}|${s.startTime}|${s.endTime}|${s.subjectId}`
+      const arr = groups.get(key) ?? []
+      arr.push(s)
+      groups.set(key, arr)
+    }
+    return [...groups.values()]
+      .filter((g) => g.length > 1)
+      .map((schedules) => ({
+        teacher: schedules[0].teacher.user.name,
+        subject: schedules[0].subject.subjectName,
+        dayOfWeek: schedules[0].dayOfWeek,
+        startTime: schedules[0].startTime,
+        endTime: schedules[0].endTime,
+        batches: schedules.map((x) => x.batch.batchCode),
+        scheduleIds: schedules.map((x) => x.id),
+      }))
   }
 
   markStudentAttendance(dto: MarkStudentAttendanceDto, markerId: string) {
@@ -107,14 +191,20 @@ export class SchedulingController {
 
   @Roles(UserRole.ACADEMIC)
   @Post("schedules")
-  createSchedule(@Body() dto: CreateScheduleDto) {
-    return this.scheduling.createSchedule(dto)
+  createSchedule(@Body() dto: CreateScheduleDto, @Req() req: { user: AuthUser }) {
+    return this.scheduling.createSchedule(dto, req.user.id)
   }
 
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.TEACHER, UserRole.STUDENT, UserRole.PARENT)
   @Get("schedules")
   listSchedules(@Query("batchId") batchId?: string, @Query("teacherId") teacherId?: string) {
     return this.scheduling.listSchedules(batchId, teacherId)
+  }
+
+  @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.FINANCE)
+  @Get("combined")
+  listCombined() {
+    return this.scheduling.listCombinedSchedules()
   }
 
   @Roles(UserRole.STUDENT_SERVICE)
