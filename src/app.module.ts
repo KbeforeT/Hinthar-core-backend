@@ -12,6 +12,7 @@ import { SchedulingModule } from "./scheduling/scheduling.module"
 import { CheckInModule } from "./checkin/checkin.module"
 import { ExamsModule } from "./exams/exams.module"
 import { PayrollModule } from "./payroll/payroll.module"
+import { PaymentsModule } from "./payments/payments.module"
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { PayrollModule } from "./payroll/payroll.module"
     CheckInModule,
     ExamsModule,
     PayrollModule,
+    PaymentsModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

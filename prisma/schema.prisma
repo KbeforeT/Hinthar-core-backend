@@ -63,6 +63,12 @@ enum PayrollStatus {
   PAID
 }
 
+enum PaymentStatus {
+  PENDING
+  PAID
+  OVERDUE
+}
+
 // ===== 1. IDENTITY & ACCESS (SINGLE HOME FOR AUTH & PERSONAL FIELDS) =====
 
 model User {
@@ -401,6 +407,7 @@ model Enrollment {
   status        EnrollmentStatus @default(ACTIVE)
   enrolledAt    DateTime         @default(now())
   updatedAt     DateTime         @updatedAt
+  payments      Payment[]
 
   @@unique([studentId, batchId])
   @@index([batchId, levelId, majorId])
@@ -572,4 +579,20 @@ model PayrollLine {
   subtotalAmount     Decimal          @db.Decimal(14, 2)
 
   @@unique([payrollId, levelId])
+}
+
+// ===== 8. STUDENT PAYMENTS (SSOT: links Enrollment only — zero duplicate studentId FK) =====
+
+model Payment {
+  id           String        @id @default(cuid())
+  enrollmentId String
+  enrollment   Enrollment    @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  amount       Decimal       @db.Decimal(14, 2)
+  paymentDate  String        // "YYYY-MM-DD"
+  status       PaymentStatus @default(PENDING)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([enrollmentId, status])
+  @@index([paymentDate])
 }
