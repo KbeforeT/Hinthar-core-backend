@@ -4,123 +4,33 @@ import bcrypt from "bcryptjs"
 const prisma = new PrismaClient()
 
 async function main() {
-  const defaultPassword = process.env.SEED_PASSWORD || "Hinthar@123"
-  const defaultPasswordHash = await bcrypt.hash(defaultPassword, 10)
+  const superAdminEmail = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase()
+  const superAdminPassword = process.env.SUPER_ADMIN_PASSWORD
 
-  const superAdminEmail = (process.env.SUPER_ADMIN_EMAIL || "superadmin@hinthar.edu")
-    .trim()
-    .toLowerCase()
-  const superAdminPassword = process.env.SUPER_ADMIN_PASSWORD || defaultPassword
+  if (!superAdminEmail || !superAdminPassword) {
+    throw new Error("SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD environment variables are required to seed.")
+  }
+
   const superAdminPasswordHash = await bcrypt.hash(superAdminPassword, 10)
 
-  const staffSeeds = [
-    {
+  await prisma.user.upsert({
+    where: { email: superAdminEmail },
+    update: {
+      role: UserRole.SUPER_ADMIN,
+      isActive: true,
+      passwordHash: superAdminPasswordHash,
+    },
+    create: {
       role: UserRole.SUPER_ADMIN,
       name: "Hinthar Super Admin",
       username: superAdminEmail.split("@")[0] || "superadmin",
       email: superAdminEmail,
+      isActive: true,
       passwordHash: superAdminPasswordHash,
     },
-    {
-      role: UserRole.ACADEMIC,
-      name: "Academic Lead",
-      username: "academic",
-      email: "academic@hinthar.edu",
-      passwordHash: defaultPasswordHash,
-    },
-    {
-      role: UserRole.STUDENT_SERVICE,
-      name: "Student Service Lead",
-      username: "studentservice",
-      email: "studentservice@hinthar.edu",
-      passwordHash: defaultPasswordHash,
-    },
-    {
-      role: UserRole.FINANCE,
-      name: "Finance Lead",
-      username: "finance",
-      email: "finance@hinthar.edu",
-      passwordHash: defaultPasswordHash,
-    },
-  ]
-
-  for (const s of staffSeeds) {
-    await prisma.user.upsert({
-      where: { email: s.email },
-      update: {
-        role: s.role,
-        passwordHash: s.passwordHash,
-      },
-      create: {
-        role: s.role,
-        name: s.name,
-        username: s.username,
-        email: s.email,
-        passwordHash: s.passwordHash,
-      },
-    })
-  }
-
-  const campus = await prisma.campus.upsert({
-    where: { campusName: "Shwe Padauk" },
-    update: {},
-    create: {
-      campusName: "Shwe Padauk",
-      address: "Shwe Padauk Campus",
-    },
   })
 
-  const level = await prisma.level.upsert({
-    where: { levelCode: "IGCSE-1" },
-    update: {},
-    create: {
-      levelCode: "IGCSE-1",
-      levelName: "IGCSE Year 1",
-    },
-  })
-
-  const major = await prisma.major.upsert({
-    where: { majorCode: "GEN" },
-    update: {},
-    create: {
-      majorCode: "GEN",
-      majorName: "General",
-    },
-  })
-
-  await prisma.batch.upsert({
-    where: { batchCode: "2026-B1" },
-    update: {},
-    create: {
-      batchCode: "2026-B1",
-      levelId: level.id,
-      startDate: new Date("2026-06-01"),
-      endDate: new Date("2027-03-31"),
-    },
-  })
-
-  await prisma.subject.upsert({
-    where: { subjectCode: "MATH-101" },
-    update: {},
-    create: {
-      subjectCode: "MATH-101",
-      subjectName: "Mathematics",
-      levelId: level.id,
-      majorId: major.id,
-    },
-  })
-
-  await prisma.classRoom.upsert({
-    where: { classCode: "ROOM-101" },
-    update: {},
-    create: {
-      classCode: "ROOM-101",
-      campusId: campus.id,
-      levelId: level.id,
-    },
-  })
-
-  console.log("Seeded v2 SSOT baseline data successfully.")
+  console.log("Seeded SUPER_ADMIN account successfully.")
 }
 
 main()

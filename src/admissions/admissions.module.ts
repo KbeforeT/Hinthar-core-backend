@@ -37,8 +37,7 @@ import { RolesGuard } from "../common/roles.guard"
 import { PrismaService } from "../prisma/prisma.service"
 
 export class CreateQuestionDto {
-  @IsString() @IsNotEmpty() levelId!: string
-  @IsString() @IsNotEmpty() majorId!: string
+  @IsString() @IsNotEmpty() quizTitle!: string
   @IsString() @IsNotEmpty() questionText!: string
   @IsString() @IsNotEmpty() optionA!: string
   @IsString() @IsNotEmpty() optionB!: string
@@ -54,12 +53,10 @@ export class AnswerDto {
 }
 
 export class SubmitPlacementDto {
-  @IsOptional() @IsString() studentId?: string
   @IsString() @IsNotEmpty() applicantName!: string
   @IsEmail() email!: string
   @IsOptional() @IsString() phoneNumber?: string
-  @IsString() @IsNotEmpty() levelId!: string
-  @IsString() @IsNotEmpty() majorId!: string
+  @IsString() @IsNotEmpty() quizTitle!: string
   @IsArray() @ValidateNested({ each: true }) @Type(() => AnswerDto) answers!: AnswerDto[]
 }
 
@@ -79,6 +76,7 @@ export class SubmitApplicationDto {
 export class ReviewApplicationDto {
   @IsIn(["APPROVED", "REJECTED"]) status!: "APPROVED" | "REJECTED"
   @IsString() @IsNotEmpty() batchId!: string
+  @IsString() @IsNotEmpty() majorId!: string
   @IsOptional() @IsString() note?: string
 }
 
@@ -86,17 +84,26 @@ export class ReviewApplicationDto {
 export class AdmissionsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  listQuestions(levelId?: string, majorId?: string, includeCorrect = false) {
+  async listQuizTitles() {
+    const rows = await this.prisma.placementQuestion.findMany({
+      where: { isActive: true },
+      select: { quizTitle: true },
+      distinct: ["quizTitle"],
+      orderBy: { quizTitle: "asc" },
+    })
+    return rows.map((r) => r.quizTitle)
+  }
+
+  // Academic manages standalone MCQ quiz questions grouped by quizTitle
+  listQuestions(quizTitle?: string, includeCorrect = false) {
     return this.prisma.placementQuestion.findMany({
       where: {
         isActive: true,
-        ...(levelId ? { levelId } : {}),
-        ...(majorId ? { majorId } : {}),
+        ...(quizTitle ? { quizTitle } : {}),
       },
       select: {
         id: true,
-        levelId: true,
-        majorId: true,
+        quizTitle: true,
         questionText: true,
         optionA: true,
         optionB: true,
@@ -112,8 +119,7 @@ export class AdmissionsService {
   createQuestion(dto: CreateQuestionDto) {
     return this.prisma.placementQuestion.create({
       data: {
-        levelId: dto.levelId,
-        majorId: dto.majorId,
+        quizTitle: dto.quizTitle.trim(),
         questionText: dto.questionText.trim(),
         optionA: dto.optionA.trim(),
         optionB: dto.optionB.trim(),
@@ -125,12 +131,14 @@ export class AdmissionsService {
     })
   }
 
+  // Standalone entry test — zero link to Student, Level, or Major
   async submitPlacementTest(dto: SubmitPlacementDto) {
+    const title = dto.quizTitle.trim()
     const questions = await this.prisma.placementQuestion.findMany({
-      where: { levelId: dto.levelId, majorId: dto.majorId, isActive: true },
+      where: { quizTitle: title, isActive: true },
     })
     if (!questions.length) {
-      throw new BadRequestException("No MCQ questions found for this level and major")
+      throw new BadRequestException("No MCQ questions found for this quizTitle")
     }
     const qMap = new Map(questions.map((q) => [q.id, q]))
     const maxScore = questions.reduce((sum, q) => sum + q.points, 0)
@@ -145,12 +153,10 @@ export class AdmissionsService {
 
     const created = await this.prisma.placementTest.create({
       data: {
-        studentId: dto.studentId ?? null,
         applicantName: dto.applicantName.trim(),
         email: dto.email.trim().toLowerCase(),
         phoneNumber: dto.phoneNumber?.trim() || null,
-        levelId: dto.levelId,
-        majorId: dto.majorId,
+        quizTitle: title,
         totalScore,
         maxScore,
         approvalStatus: PlacementApprovalStatus.PENDING,
@@ -162,7 +168,10 @@ export class AdmissionsService {
     return {
       id: created.id,
       applicantName: created.applicantName,
-      takenAt: created.takenAt,
+      email: created.email,
+      phoneNumber: created.phoneNumber,
+      quizTitle: created.quizTitle,
+      registerDate: created.registerDate,
       status: "SUBMITTED",
       message: "Test submitted. Results will be announced on the result date.",
     }
@@ -175,6 +184,7 @@ export class AdmissionsService {
     if (!released) {
       return {
         id: test.id,
+        quizTitle: test.quizTitle,
         released: false,
         resultReleaseDate: test.resultReleaseDate,
         message: "Result not released yet.",
@@ -182,6 +192,7 @@ export class AdmissionsService {
     }
     return {
       id: test.id,
+      quizTitle: test.quizTitle,
       released: true,
       resultReleaseDate: test.resultReleaseDate,
       totalScore: test.totalScore,
@@ -190,11 +201,14 @@ export class AdmissionsService {
     }
   }
 
-  listPlacementTests(status?: PlacementApprovalStatus) {
+  listPlacementTests(status?: PlacementApprovalStatus, quizTitle?: string) {
     return this.prisma.placementTest.findMany({
-      where: status ? { approvalStatus: status } : undefined,
-      include: { level: true, major: true, student: true, application: true },
-      orderBy: { createdAt: "desc" },
+      where: {
+        ...(status ? { approvalStatus: status } : {}),
+        ...(quizTitle ? { quizTitle } : {}),
+      },
+      include: { application: true },
+      orderBy: { registerDate: "desc" },
     })
   }
 
@@ -215,7 +229,7 @@ export class AdmissionsService {
     return this.prisma.application.findMany({
       where: status ? { status } : undefined,
       include: {
-        placementTest: { include: { level: true, major: true } },
+        placementTest: true,
         student: { include: { user: { select: { id: true, name: true, email: true } } } },
         enrollment: { include: { batch: true, level: true, major: true } },
       },
@@ -235,12 +249,11 @@ export class AdmissionsService {
     if (test.application) {
       throw new ConflictException("Application already submitted for this placement test")
     }
-    const studentId = dto.studentId ?? test.studentId ?? null
-    const isOldStudent = dto.isOldStudent ?? Boolean(studentId)
+    const isOldStudent = dto.isOldStudent ?? Boolean(dto.studentId)
     return this.prisma.application.create({
       data: {
         placementTestId: test.id,
-        studentId,
+        studentId: dto.studentId ?? null,
         isOldStudent,
         status: ApplicationStatus.PENDING,
         note: dto.note?.trim() || null,
@@ -299,7 +312,7 @@ export class AdmissionsService {
           applicationId: app.id,
           batchId: batch.id,
           levelId: batch.levelId,
-          majorId: app.placementTest.majorId,
+          majorId: dto.majorId,
           status: EnrollmentStatus.ACTIVE,
         },
       })
@@ -324,9 +337,14 @@ export class AdmissionsService {
 export class AdmissionsController {
   constructor(private readonly admissions: AdmissionsService) {}
 
+  @Get("quizzes")
+  listQuizzes() {
+    return this.admissions.listQuizTitles()
+  }
+
   @Get("placement-questions/public")
-  listPublicQuestions(@Query("levelId") levelId?: string, @Query("majorId") majorId?: string) {
-    return this.admissions.listQuestions(levelId, majorId, false)
+  listPublicQuestions(@Query("quizTitle") quizTitle?: string) {
+    return this.admissions.listQuestions(quizTitle, false)
   }
 
   @Post("placement-tests/submit")
@@ -354,8 +372,11 @@ export class AdmissionsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE)
   @Get("placement-tests")
-  listTests(@Query("status") status?: PlacementApprovalStatus) {
-    return this.admissions.listPlacementTests(status)
+  listTests(
+    @Query("status") status?: PlacementApprovalStatus,
+    @Query("quizTitle") quizTitle?: string,
+  ) {
+    return this.admissions.listPlacementTests(status, quizTitle)
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

@@ -174,12 +174,12 @@ model Student {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
-  placementTests     PlacementTest[]
   applications       Application[]
   enrollments        Enrollment[]
   checkIns           CheckIn[]
   studentAttendances StudentAttendance[]
   examMarks          ExamMark[]
+  payments           Payment[]
 
   @@index([parentId])
 }
@@ -221,8 +221,6 @@ model Level {
   batches            Batch[]
   subjects           Subject[]
   classRooms         ClassRoom[]
-  placementQuestions PlacementQuestion[]
-  placementTests     PlacementTest[]
   enrollments        Enrollment[]
   examTimetables     ExamTimetable[]
   teacherLevelRates  TeacherLevelRate[]
@@ -236,10 +234,8 @@ model Major {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  subjects           Subject[]
-  placementQuestions PlacementQuestion[]
-  placementTests     PlacementTest[]
-  enrollments        Enrollment[]
+  subjects    Subject[]
+  enrollments Enrollment[]
 }
 
 model Batch {
@@ -310,10 +306,7 @@ model ClassRoom {
 
 model PlacementQuestion {
   id            String                @id @default(cuid())
-  levelId       String
-  level         Level                 @relation(fields: [levelId], references: [id], onDelete: Restrict)
-  majorId       String
-  major         Major                 @relation(fields: [majorId], references: [id], onDelete: Restrict)
+  quizTitle     String                // e.g. "IGCSE Year 1 Entry Quiz"
   questionText  String
   optionA       String
   optionB       String
@@ -326,21 +319,16 @@ model PlacementQuestion {
   updatedAt     DateTime              @updatedAt
   answers       PlacementTestAnswer[]
 
-  @@index([levelId, majorId, isActive])
+  @@index([quizTitle, isActive])
 }
 
 model PlacementTest {
   id                String                  @id @default(cuid())
-  studentId         String?                 // Nullable: set only for returning students
-  student           Student?                @relation(fields: [studentId], references: [id], onDelete: SetNull)
   applicantName     String
   email             String
   phoneNumber       String?
-  levelId           String
-  level             Level                   @relation(fields: [levelId], references: [id], onDelete: Restrict)
-  majorId           String
-  major             Major                   @relation(fields: [majorId], references: [id], onDelete: Restrict)
-  takenAt           DateTime                @default(now())
+  quizTitle         String                  // Title of the entry quiz taken
+  registerDate      DateTime                @default(now())
   totalScore        Int                     @default(0)
   maxScore          Int                     @default(0)
   approvalStatus    PlacementApprovalStatus @default(PENDING)
@@ -355,8 +343,8 @@ model PlacementTest {
   answers     PlacementTestAnswer[]
   application Application?
 
-  @@index([levelId, majorId, approvalStatus])
-  @@index([studentId])
+  @@index([quizTitle, approvalStatus])
+  @@index([email])
 }
 
 model PlacementTestAnswer {
@@ -581,10 +569,12 @@ model PayrollLine {
   @@unique([payrollId, levelId])
 }
 
-// ===== 8. STUDENT PAYMENTS (SSOT: links Enrollment only — zero duplicate studentId FK) =====
+// ===== 8. STUDENT PAYMENTS =====
 
 model Payment {
   id           String        @id @default(cuid())
+  studentId    String
+  student      Student       @relation(fields: [studentId], references: [id], onDelete: Restrict)
   enrollmentId String
   enrollment   Enrollment    @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
   amount       Decimal       @db.Decimal(14, 2)
@@ -593,6 +583,7 @@ model Payment {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
+  @@index([studentId, status])
   @@index([enrollmentId, status])
   @@index([paymentDate])
 }
