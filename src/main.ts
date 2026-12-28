@@ -4,8 +4,10 @@ import { NestFactory } from "@nestjs/core"
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger"
 import helmet from "helmet"
 import { AppModule } from "./app.module"
+import { getJwtSecret } from "./common/jwt-auth.guard"
 
 async function bootstrap() {
+  getJwtSecret()
   const app = await NestFactory.create(AppModule)
   app.use(helmet())
   app.enableCors({

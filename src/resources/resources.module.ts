@@ -1,9 +1,12 @@
 import {
   Body,
+  ConflictException,
   Controller,
+  Delete,
   Get,
   Injectable,
   Module,
+  NotFoundException,
   Param,
   Patch,
   Post,
@@ -93,6 +96,23 @@ export class CreateTeacherDto {
   @IsEmail() email!: string
   @IsString() @IsNotEmpty() password!: string
   @IsOptional() @IsString() phoneNumber?: string
+}
+export class UpdateTeacherDto {
+  @IsOptional() @IsString() teacherCode?: string
+  @IsOptional() @IsString() name?: string
+  @IsOptional() @IsString() phoneNumber?: string
+  @IsOptional() isActive?: boolean
+}
+
+async function safeDelete<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (err) {
+    const code = (err as { code?: string })?.code
+    if (code === "P2003") throw new ConflictException("Cannot delete record because it is referenced by other records")
+    if (code === "P2025") throw new NotFoundException("Record not found")
+    throw err
+  }
 }
 
 @Injectable()
@@ -264,6 +284,36 @@ export class ResourcesService {
       })
     })
   }
+  async updateTeacher(id: string, dto: UpdateTeacherDto) {
+    const existing = await this.prisma.teacher.findUnique({ where: { id } })
+    if (!existing) throw new NotFoundException("Teacher not found")
+    return this.prisma.$transaction(async (tx) => {
+      if (dto.name || dto.phoneNumber !== undefined || dto.isActive !== undefined) {
+        await tx.user.update({
+          where: { id: existing.userId },
+          data: {
+            ...(dto.name ? { name: dto.name.trim() } : {}),
+            ...(dto.phoneNumber !== undefined ? { phoneNumber: dto.phoneNumber.trim() || null } : {}),
+            ...(dto.isActive !== undefined ? { isActive: Boolean(dto.isActive) } : {}),
+          },
+        })
+      }
+      return tx.teacher.update({
+        where: { id },
+        data: {
+          ...(dto.teacherCode ? { teacherCode: dto.teacherCode.trim() } : {}),
+        },
+        include: { user: { select: { id: true, name: true, email: true, phoneNumber: true, isActive: true } } },
+      })
+    })
+  }
+  deleteLevel(id: string) { return safeDelete(() => this.prisma.level.delete({ where: { id } })) }
+  deleteMajor(id: string) { return safeDelete(() => this.prisma.major.delete({ where: { id } })) }
+  deleteBatch(id: string) { return safeDelete(() => this.prisma.batch.delete({ where: { id } })) }
+  deleteCalendar(id: string) { return safeDelete(() => this.prisma.academicCalendar.delete({ where: { id } })) }
+  deleteSubject(id: string) { return safeDelete(() => this.prisma.subject.delete({ where: { id } })) }
+  deleteClassRoom(id: string) { return safeDelete(() => this.prisma.classRoom.delete({ where: { id } })) }
+  deleteTeacher(id: string) { return safeDelete(() => this.prisma.teacher.delete({ where: { id } })) }
 }
 
 @ApiTags("resources")
@@ -278,6 +328,8 @@ export class ResourcesController {
   @Post("levels") createLevel(@Body() dto: CreateLevelDto) { return this.resources.createLevel(dto) }
   @Roles(UserRole.ACADEMIC)
   @Patch("levels/:id") updateLevel(@Param("id") id: string, @Body() dto: UpdateLevelDto) { return this.resources.updateLevel(id, dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Delete("levels/:id") deleteLevel(@Param("id") id: string) { return this.resources.deleteLevel(id) }
 
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.TEACHER, UserRole.STUDENT)
   @Get("majors") listMajors() { return this.resources.listMajors() }
@@ -285,6 +337,8 @@ export class ResourcesController {
   @Post("majors") createMajor(@Body() dto: CreateMajorDto) { return this.resources.createMajor(dto) }
   @Roles(UserRole.ACADEMIC)
   @Patch("majors/:id") updateMajor(@Param("id") id: string, @Body() dto: UpdateMajorDto) { return this.resources.updateMajor(id, dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Delete("majors/:id") deleteMajor(@Param("id") id: string) { return this.resources.deleteMajor(id) }
 
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.FINANCE, UserRole.TEACHER, UserRole.STUDENT)
   @Get("batches") listBatches(@Query("levelId") levelId?: string) { return this.resources.listBatches(levelId) }
@@ -292,6 +346,8 @@ export class ResourcesController {
   @Post("batches") createBatch(@Body() dto: CreateBatchDto) { return this.resources.createBatch(dto) }
   @Roles(UserRole.ACADEMIC)
   @Patch("batches/:id") updateBatch(@Param("id") id: string, @Body() dto: UpdateBatchDto) { return this.resources.updateBatch(id, dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Delete("batches/:id") deleteBatch(@Param("id") id: string) { return this.resources.deleteBatch(id) }
 
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.TEACHER, UserRole.STUDENT, UserRole.PARENT)
   @Get("calendars") listCalendars(@Query("batchId") batchId?: string) { return this.resources.listCalendars(batchId) }
@@ -299,6 +355,8 @@ export class ResourcesController {
   @Post("calendars") createCalendar(@Body() dto: CreateCalendarDto) { return this.resources.createCalendar(dto) }
   @Roles(UserRole.ACADEMIC)
   @Patch("calendars/:id") updateCalendar(@Param("id") id: string, @Body() dto: UpdateCalendarDto) { return this.resources.updateCalendar(id, dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Delete("calendars/:id") deleteCalendar(@Param("id") id: string) { return this.resources.deleteCalendar(id) }
 
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.TEACHER, UserRole.STUDENT)
   @Get("subjects") listSubjects(@Query("levelId") levelId?: string, @Query("majorId") majorId?: string) {
@@ -308,6 +366,8 @@ export class ResourcesController {
   @Post("subjects") createSubject(@Body() dto: CreateSubjectDto) { return this.resources.createSubject(dto) }
   @Roles(UserRole.ACADEMIC)
   @Patch("subjects/:id") updateSubject(@Param("id") id: string, @Body() dto: UpdateSubjectDto) { return this.resources.updateSubject(id, dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Delete("subjects/:id") deleteSubject(@Param("id") id: string) { return this.resources.deleteSubject(id) }
 
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.TEACHER)
   @Get("classrooms") listClassRooms(@Query("campusId") campusId?: string, @Query("levelId") levelId?: string) {
@@ -317,11 +377,17 @@ export class ResourcesController {
   @Post("classrooms") createClassRoom(@Body() dto: CreateClassRoomDto) { return this.resources.createClassRoom(dto) }
   @Roles(UserRole.ACADEMIC)
   @Patch("classrooms/:id") updateClassRoom(@Param("id") id: string, @Body() dto: UpdateClassRoomDto) { return this.resources.updateClassRoom(id, dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Delete("classrooms/:id") deleteClassRoom(@Param("id") id: string) { return this.resources.deleteClassRoom(id) }
 
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.FINANCE)
   @Get("teachers") listTeachers() { return this.resources.listTeachers() }
   @Roles(UserRole.ACADEMIC)
   @Post("teachers") createTeacher(@Body() dto: CreateTeacherDto) { return this.resources.createTeacher(dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Patch("teachers/:id") updateTeacher(@Param("id") id: string, @Body() dto: UpdateTeacherDto) { return this.resources.updateTeacher(id, dto) }
+  @Roles(UserRole.ACADEMIC)
+  @Delete("teachers/:id") deleteTeacher(@Param("id") id: string) { return this.resources.deleteTeacher(id) }
 }
 
 @Module({

@@ -2,17 +2,22 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Injectable,
   Module,
+  NotFoundException,
+  Param,
+  Patch,
   Post,
   Query,
+  Req,
   UseGuards,
 } from "@nestjs/common"
 import { ApiTags } from "@nestjs/swagger"
 import { PayrollStatus, TeacherAttendanceStatus, UserRole } from "@prisma/client"
-import { IsNotEmpty, IsNumber, IsString, Min } from "class-validator"
-import { JwtAuthGuard } from "../common/jwt-auth.guard"
+import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from "class-validator"
+import { AuthUser, JwtAuthGuard } from "../common/jwt-auth.guard"
 import { Roles } from "../common/roles.decorator"
 import { RolesGuard } from "../common/roles.guard"
 import { PrismaService } from "../prisma/prisma.service"
@@ -27,6 +32,16 @@ export class GeneratePayrollDto {
   @IsString() @IsNotEmpty() teacherId!: string
   @IsString() @IsNotEmpty() payPeriodStart!: string // "YYYY-MM-DD"
   @IsString() @IsNotEmpty() payPeriodEnd!: string   // "YYYY-MM-DD"
+}
+
+export class ConfirmTeachingHoursDto {
+  @IsOptional() @IsString() teacherId?: string
+  @IsString() @IsNotEmpty() from!: string // "YYYY-MM-DD"
+  @IsString() @IsNotEmpty() to!: string   // "YYYY-MM-DD"
+}
+
+export class UpdatePayrollStatusDto {
+  @IsEnum(PayrollStatus) status!: PayrollStatus
 }
 
 /**
@@ -68,9 +83,20 @@ export class PayrollService {
     })
   }
 
-  listRates(teacherId?: string) {
+  private async resolveTeacherScope(user: AuthUser, requestedTeacherId?: string): Promise<string | undefined> {
+    if (user.role !== UserRole.TEACHER) return requestedTeacherId
+    const teacher = await this.prisma.teacher.findUnique({ where: { userId: user.id } })
+    if (!teacher) throw new ForbiddenException("Teacher profile not found")
+    if (requestedTeacherId && requestedTeacherId !== teacher.id) {
+      throw new ForbiddenException("Teachers can only view their own records")
+    }
+    return teacher.id
+  }
+
+  async listRates(user: AuthUser, teacherId?: string) {
+    const scopedTeacherId = await this.resolveTeacherScope(user, teacherId)
     return this.prisma.teacherLevelRate.findMany({
-      where: teacherId ? { teacherId } : undefined,
+      where: scopedTeacherId ? { teacherId: scopedTeacherId } : undefined,
       include: { level: true, teacher: { include: { user: { select: { name: true } } } } },
       orderBy: { effectiveFrom: "desc" },
     })
@@ -96,17 +122,21 @@ export class PayrollService {
     return [...seen.values()]
   }
 
-  async getTeachingHours(params: {
-    teacherId?: string
-    month?: string
-    monthMode?: string
-    from?: string
-    to?: string
-  }) {
+  async getTeachingHours(
+    user: AuthUser,
+    params: {
+      teacherId?: string
+      month?: string
+      monthMode?: string
+      from?: string
+      to?: string
+    },
+  ) {
+    const scopedTeacherId = await this.resolveTeacherScope(user, params.teacherId)
     const window = resolveWindow(params.month, params.monthMode, params.from, params.to)
     const raw = await this.prisma.teacherAttendance.findMany({
       where: {
-        ...(params.teacherId ? { teacherId: params.teacherId } : {}),
+        ...(scopedTeacherId ? { teacherId: scopedTeacherId } : {}),
         sessionDate: { gte: window.from, lte: window.to },
         status: { in: [TeacherAttendanceStatus.COMPLETED, TeacherAttendanceStatus.SUBBED] },
       },
@@ -252,15 +282,76 @@ export class PayrollService {
     })
   }
 
-  listPayrolls(teacherId?: string) {
+  async listPayrolls(user: AuthUser, teacherId?: string) {
+    const scopedTeacherId = await this.resolveTeacherScope(user, teacherId)
     return this.prisma.payroll.findMany({
-      where: teacherId ? { teacherId } : undefined,
+      where: scopedTeacherId ? { teacherId: scopedTeacherId } : undefined,
       include: {
         teacher: { include: { user: { select: { name: true } } } },
         lines: { include: { level: true, rate: true } },
       },
       orderBy: { createdAt: "desc" },
     })
+  }
+
+  async confirmTeachingHours(dto: ConfirmTeachingHoursDto, actorId: string) {
+    const raw = await this.prisma.teacherAttendance.findMany({
+      where: {
+        ...(dto.teacherId ? { teacherId: dto.teacherId } : {}),
+        sessionDate: { gte: dto.from, lte: dto.to },
+        status: { in: [TeacherAttendanceStatus.COMPLETED, TeacherAttendanceStatus.SUBBED] },
+      },
+      include: {
+        schedule: {
+          include: {
+            batch: { include: { level: true } },
+            subject: true,
+          },
+        },
+      },
+    })
+    const deduped = this.deduplicateCombinedSessions(raw)
+    const targetId = `${dto.teacherId || "ALL"}:${dto.from}_${dto.to}`
+    await this.prisma.actionLog.create({
+      data: {
+        userId: actorId,
+        action: "CONFIRM_TEACHING_HOURS",
+        targetEntity: "TEACHING_HOURS",
+        targetId,
+      },
+    })
+    return {
+      confirmed: true,
+      teacherId: dto.teacherId ?? null,
+      from: dto.from,
+      to: dto.to,
+      sessionCount: deduped.length,
+      confirmedAt: new Date().toISOString(),
+    }
+  }
+
+  async updatePayrollStatus(id: string, dto: UpdatePayrollStatusDto, actorId: string) {
+    const existing = await this.prisma.payroll.findUnique({ where: { id } })
+    if (!existing) throw new NotFoundException("Payroll not found")
+    const updated = await this.prisma.payroll.update({
+      where: { id },
+      data: { payrollStatus: dto.status },
+      include: {
+        teacher: { include: { user: { select: { name: true } } } },
+        lines: { include: { level: true, rate: true } },
+      },
+    })
+    await this.prisma.actionLog
+      .create({
+        data: {
+          userId: actorId,
+          action: `PAYROLL_${dto.status}`,
+          targetEntity: "PAYROLL",
+          targetId: id,
+        },
+      })
+      .catch(() => {})
+    return updated
   }
 }
 
@@ -278,20 +369,27 @@ export class PayrollController {
 
   @Roles(UserRole.FINANCE, UserRole.TEACHER)
   @Get("rates")
-  listRates(@Query("teacherId") teacherId?: string) {
-    return this.payroll.listRates(teacherId)
+  listRates(@Req() req: { user: AuthUser }, @Query("teacherId") teacherId?: string) {
+    return this.payroll.listRates(req.user, teacherId)
   }
 
   @Roles(UserRole.FINANCE, UserRole.STUDENT_SERVICE, UserRole.ACADEMIC, UserRole.TEACHER)
   @Get("teaching-hours")
   teachingHours(
+    @Req() req: { user: AuthUser },
     @Query("teacherId") teacherId?: string,
     @Query("month") month?: string,
     @Query("monthMode") monthMode?: string,
     @Query("from") from?: string,
     @Query("to") to?: string,
   ) {
-    return this.payroll.getTeachingHours({ teacherId, month, monthMode, from, to })
+    return this.payroll.getTeachingHours(req.user, { teacherId, month, monthMode, from, to })
+  }
+
+  @Roles(UserRole.FINANCE)
+  @Post("teaching-hours/confirm")
+  confirmTeachingHours(@Body() dto: ConfirmTeachingHoursDto, @Req() req: { user: AuthUser }) {
+    return this.payroll.confirmTeachingHours(dto, req.user.id)
   }
 
   @Roles(UserRole.FINANCE)
@@ -300,10 +398,20 @@ export class PayrollController {
     return this.payroll.generatePayroll(dto)
   }
 
+  @Roles(UserRole.FINANCE)
+  @Patch(":id/status")
+  updateStatus(
+    @Param("id") id: string,
+    @Body() dto: UpdatePayrollStatusDto,
+    @Req() req: { user: AuthUser },
+  ) {
+    return this.payroll.updatePayrollStatus(id, dto, req.user.id)
+  }
+
   @Roles(UserRole.FINANCE, UserRole.STUDENT_SERVICE, UserRole.TEACHER)
   @Get()
-  list(@Query("teacherId") teacherId?: string) {
-    return this.payroll.listPayrolls(teacherId)
+  list(@Req() req: { user: AuthUser }, @Query("teacherId") teacherId?: string) {
+    return this.payroll.listPayrolls(req.user, teacherId)
   }
 }
 

@@ -23,6 +23,7 @@
     "backfill:frozen": "node scripts/backfill-frozen-leavers.mjs",
     "staff:reset-password": "tsx scripts/reset-staff-password.ts",
     "test:guards": "npm run build:tsc && node --test scripts/test-guards.mjs",
+    "test:security": "npm run build:tsc && node --test scripts/test-security-v2.mjs",
     "test:domain": "npm run build:tsc && node --test scripts/test-domain.mjs",
     "test:smoke": "node scripts/smoke-test.mjs"
   },

@@ -3,9 +3,13 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
+  ForbiddenException,
   Get,
   Injectable,
   Module,
+  NotFoundException,
+  Param,
   Post,
   Query,
   Req,
@@ -127,6 +131,17 @@ export class SchedulingService {
     })
   }
 
+  async deleteSchedule(id: string) {
+    try {
+      return await this.prisma.schedule.delete({ where: { id } })
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === "P2003") throw new ConflictException("Cannot delete schedule because attendance records reference it")
+      if (code === "P2025") throw new NotFoundException("Schedule not found")
+      throw err
+    }
+  }
+
   // v1 Workflow: group combined-class schedules taught simultaneously by the same teacher
   async listCombinedSchedules() {
     const all = await this.listSchedules()
@@ -164,6 +179,62 @@ export class SchedulingService {
     })
   }
 
+  async listStudentAttendance(
+    user: AuthUser,
+    params: { studentId?: string; scheduleId?: string; date?: string; from?: string; to?: string },
+  ) {
+    let studentFilter: string | { in: string[] } | undefined = params.studentId
+
+    if (user.role === UserRole.STUDENT) {
+      const student = await this.prisma.student.findUnique({ where: { userId: user.id } })
+      if (!student) return []
+      if (params.studentId && params.studentId !== student.id) {
+        throw new ForbiddenException("Students can only view their own attendance")
+      }
+      studentFilter = student.id
+    } else if (user.role === UserRole.PARENT) {
+      const parent = await this.prisma.parent.findUnique({
+        where: { userId: user.id },
+        include: { students: { select: { id: true } } },
+      })
+      const childIds = parent?.students.map((s) => s.id) ?? []
+      if (childIds.length === 0) return []
+      if (params.studentId) {
+        if (!childIds.includes(params.studentId)) {
+          throw new ForbiddenException("Parents can only view their own child's attendance")
+        }
+        studentFilter = params.studentId
+      } else {
+        studentFilter = { in: childIds }
+      }
+    }
+
+    const dateFilter = params.date
+      ? params.date
+      : params.from || params.to
+        ? { ...(params.from ? { gte: params.from } : {}), ...(params.to ? { lte: params.to } : {}) }
+        : undefined
+
+    return this.prisma.studentAttendance.findMany({
+      where: {
+        ...(studentFilter ? { studentId: studentFilter } : {}),
+        ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+        ...(dateFilter ? { attendanceDate: dateFilter } : {}),
+      },
+      include: {
+        student: { include: { user: { select: { name: true } } } },
+        schedule: {
+          include: {
+            batch: { include: { level: true } },
+            subject: true,
+            classRoom: true,
+          },
+        },
+      },
+      orderBy: [{ attendanceDate: "desc" }],
+    })
+  }
+
   markTeacherAttendance(dto: MarkTeacherAttendanceDto, markerId: string) {
     return this.prisma.teacherAttendance.upsert({
       where: {
@@ -179,6 +250,47 @@ export class SchedulingService {
         markedByUserId: markerId,
       },
       create: { ...dto, markedByUserId: markerId },
+    })
+  }
+
+  async listTeacherAttendance(
+    user: AuthUser,
+    params: { teacherId?: string; scheduleId?: string; date?: string; from?: string; to?: string },
+  ) {
+    let teacherFilter = params.teacherId
+
+    if (user.role === UserRole.TEACHER) {
+      const teacher = await this.prisma.teacher.findUnique({ where: { userId: user.id } })
+      if (!teacher) throw new ForbiddenException("Teacher profile not found")
+      if (params.teacherId && params.teacherId !== teacher.id) {
+        throw new ForbiddenException("Teachers can only view their own attendance")
+      }
+      teacherFilter = teacher.id
+    }
+
+    const dateFilter = params.date
+      ? params.date
+      : params.from || params.to
+        ? { ...(params.from ? { gte: params.from } : {}), ...(params.to ? { lte: params.to } : {}) }
+        : undefined
+
+    return this.prisma.teacherAttendance.findMany({
+      where: {
+        ...(teacherFilter ? { teacherId: teacherFilter } : {}),
+        ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+        ...(dateFilter ? { sessionDate: dateFilter } : {}),
+      },
+      include: {
+        teacher: { include: { user: { select: { name: true } } } },
+        schedule: {
+          include: {
+            batch: { include: { level: true } },
+            subject: true,
+            classRoom: true,
+          },
+        },
+      },
+      orderBy: [{ sessionDate: "desc" }],
     })
   }
 }
@@ -201,6 +313,12 @@ export class SchedulingController {
     return this.scheduling.listSchedules(batchId, teacherId)
   }
 
+  @Roles(UserRole.ACADEMIC)
+  @Delete("schedules/:id")
+  deleteSchedule(@Param("id") id: string) {
+    return this.scheduling.deleteSchedule(id)
+  }
+
   @Roles(UserRole.ACADEMIC, UserRole.STUDENT_SERVICE, UserRole.FINANCE)
   @Get("combined")
   listCombined() {
@@ -213,10 +331,36 @@ export class SchedulingController {
     return this.scheduling.markStudentAttendance(dto, req.user.id)
   }
 
+  @Roles(UserRole.STUDENT_SERVICE, UserRole.ACADEMIC, UserRole.TEACHER, UserRole.STUDENT, UserRole.PARENT)
+  @Get("attendance/student")
+  listStudentAttendance(
+    @Req() req: { user: AuthUser },
+    @Query("studentId") studentId?: string,
+    @Query("scheduleId") scheduleId?: string,
+    @Query("date") date?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+  ) {
+    return this.scheduling.listStudentAttendance(req.user, { studentId, scheduleId, date, from, to })
+  }
+
   @Roles(UserRole.STUDENT_SERVICE)
   @Post("attendance/teacher")
   markTeacherAttendance(@Body() dto: MarkTeacherAttendanceDto, @Req() req: { user: AuthUser }) {
     return this.scheduling.markTeacherAttendance(dto, req.user.id)
+  }
+
+  @Roles(UserRole.STUDENT_SERVICE, UserRole.ACADEMIC, UserRole.FINANCE, UserRole.TEACHER)
+  @Get("attendance/teacher")
+  listTeacherAttendance(
+    @Req() req: { user: AuthUser },
+    @Query("teacherId") teacherId?: string,
+    @Query("scheduleId") scheduleId?: string,
+    @Query("date") date?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+  ) {
+    return this.scheduling.listTeacherAttendance(req.user, { teacherId, scheduleId, date, from, to })
   }
 }
 

@@ -97,7 +97,7 @@ export class AuthService {
 
   private otpHash(challengeId: string, code: string): string {
     return createHash("sha256")
-      .update(`${challengeId}:${code}:${process.env.JWT_SECRET ?? ""}`)
+      .update(`${challengeId}:${code}:${Buffer.from(getJwtSecret()).toString("utf8")}`)
       .digest("hex")
   }
 

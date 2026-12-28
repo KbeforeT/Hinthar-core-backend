@@ -2,6 +2,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
   Injectable,
   Module,
@@ -9,17 +10,24 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from "@nestjs/common"
 import { ApiTags } from "@nestjs/swagger"
 import { UserRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
-import { IsEmail, IsEnum, IsNotEmpty, IsOptional, IsString } from "class-validator"
+import { IsEmail, IsEnum, IsNotEmpty, IsOptional, IsString, MinLength } from "class-validator"
 import { AuthUser, JwtAuthGuard } from "../common/jwt-auth.guard"
 import { Roles } from "../common/roles.decorator"
 import { RolesGuard } from "../common/roles.guard"
 import { PrismaService } from "../prisma/prisma.service"
+
+export class ResetStaffPasswordDto {
+  @IsString()
+  @MinLength(8)
+  newPassword!: string
+}
 
 export class CreateStaffUserDto {
   @IsEnum(UserRole)
@@ -146,6 +154,73 @@ export class UsersService {
     return campus
   }
 
+  async updateCampus(id: string, dto: Partial<CreateCampusDto>, actorId: string) {
+    const updated = await this.prisma.campus.update({
+      where: { id },
+      data: {
+        ...(dto.campusName ? { campusName: dto.campusName.trim() } : {}),
+        ...(dto.address !== undefined ? { address: dto.address.trim() || null } : {}),
+      },
+    })
+    await this.logAction(actorId, "UPDATE_CAMPUS", "CAMPUS", id)
+    return updated
+  }
+
+  async deleteCampus(id: string, actorId: string) {
+    try {
+      const deleted = await this.prisma.campus.delete({ where: { id } })
+      await this.logAction(actorId, "DELETE_CAMPUS", "CAMPUS", id)
+      return deleted
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === "P2003") throw new ConflictException("Cannot delete campus because it is in use")
+      if (code === "P2025") throw new NotFoundException("Campus not found")
+      throw err
+    }
+  }
+
+  async updateStudent(
+    id: string,
+    dto: { name?: string; phoneNumber?: string; address?: string; parentId?: string | null },
+    actorId: string,
+  ) {
+    const existing = await this.prisma.student.findUnique({ where: { id } })
+    if (!existing) throw new NotFoundException("Student not found")
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (dto.name || dto.phoneNumber !== undefined) {
+        await tx.user.update({
+          where: { id: existing.userId },
+          data: {
+            ...(dto.name ? { name: dto.name.trim() } : {}),
+            ...(dto.phoneNumber !== undefined ? { phoneNumber: dto.phoneNumber.trim() || null } : {}),
+          },
+        })
+      }
+      return tx.student.update({
+        where: { id },
+        data: {
+          ...(dto.address !== undefined ? { address: dto.address.trim() || null } : {}),
+          ...(dto.parentId !== undefined ? { parentId: dto.parentId || null } : {}),
+        },
+        include: { user: { select: { id: true, name: true, email: true, phoneNumber: true } } },
+      })
+    })
+    await this.logAction(actorId, "UPDATE_STUDENT", "STUDENT", id)
+    return updated
+  }
+
+  async deleteParent(id: string, actorId: string) {
+    try {
+      const deleted = await this.prisma.parent.delete({ where: { id } })
+      await this.logAction(actorId, "DELETE_PARENT", "PARENT", id)
+      return deleted
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === "P2025") throw new NotFoundException("Parent not found")
+      throw err
+    }
+  }
+
   async createParent(dto: CreateParentDto, actorId: string) {
     const email = dto.email.trim().toLowerCase()
     const passwordHash = await bcrypt.hash(dto.password, 10)
@@ -218,12 +293,104 @@ export class UsersService {
     })
   }
 
+  async listTeacherStudents(user: AuthUser, subjectId?: string, levelId?: string) {
+    let teacherId: string | undefined
+    if (user.role === UserRole.TEACHER) {
+      const teacher = await this.prisma.teacher.findUnique({ where: { userId: user.id } })
+      if (!teacher) return { subjects: [], levels: [], students: [] }
+      teacherId = teacher.id
+    }
+
+    const schedules = await this.prisma.schedule.findMany({
+      where: teacherId ? { teacherId } : undefined,
+      include: {
+        subject: true,
+        batch: { include: { level: true } },
+      },
+    })
+
+    const subjectMap = new Map<string, { id: string; subjectCode: string; subjectName: string }>()
+    for (const s of schedules) {
+      subjectMap.set(s.subject.id, {
+        id: s.subject.id,
+        subjectCode: s.subject.subjectCode,
+        subjectName: s.subject.subjectName,
+      })
+    }
+
+    const bySubject = subjectId ? schedules.filter((s) => s.subjectId === subjectId) : schedules
+    const levelMap = new Map<string, { id: string; levelCode: string; levelName: string }>()
+    for (const s of bySubject) {
+      levelMap.set(s.batch.level.id, {
+        id: s.batch.level.id,
+        levelCode: s.batch.level.levelCode,
+        levelName: s.batch.level.levelName,
+      })
+    }
+
+    const filteredSchedules = levelId
+      ? bySubject.filter((s) => s.batch.levelId === levelId)
+      : bySubject
+    const batchIds = [...new Set(filteredSchedules.map((s) => s.batchId))]
+
+    if (batchIds.length === 0) {
+      return {
+        subjects: [...subjectMap.values()],
+        levels: [...levelMap.values()],
+        students: [],
+      }
+    }
+
+    const students = await this.prisma.student.findMany({
+      where: {
+        enrollments: {
+          some: {
+            batchId: { in: batchIds },
+            status: "ACTIVE",
+          },
+        },
+      },
+      include: {
+        user: { select: { id: true, name: true, email: true, phoneNumber: true } },
+        enrollments: {
+          where: { batchId: { in: batchIds }, status: "ACTIVE" },
+          include: { batch: true, level: true, major: true },
+        },
+      },
+      orderBy: { studentCode: "asc" },
+    })
+
+    return {
+      subjects: [...subjectMap.values()],
+      levels: [...levelMap.values()],
+      students,
+    }
+  }
+
   listNotifications(userId: string) {
     return this.prisma.notification.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
       take: 100,
     })
+  }
+
+  async resetStaffPassword(id: string, dto: ResetStaffPasswordDto, actorId: string) {
+    const existing = await this.prisma.user.findUnique({ where: { id } })
+    if (!existing) throw new NotFoundException("Staff user not found")
+    const passwordHash = await bcrypt.hash(dto.newPassword, 10)
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id },
+        data: { passwordHash, tokenVersion: { increment: 1 } },
+      })
+      await tx.refreshToken.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      })
+    })
+    await this.logAction(actorId, "RESET_STAFF_PASSWORD", "USER", id)
+    return { success: true }
   }
 }
 
@@ -237,6 +404,16 @@ export class UsersController {
   @Post("staff")
   createStaff(@Body() dto: CreateStaffUserDto, @Req() req: { user: AuthUser }) {
     return this.usersService.createStaff(dto, req.user.id)
+  }
+
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post("staff/:id/reset-password")
+  resetStaffPassword(
+    @Param("id") id: string,
+    @Body() dto: ResetStaffPasswordDto,
+    @Req() req: { user: AuthUser },
+  ) {
+    return this.usersService.resetStaffPassword(id, dto, req.user.id)
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE, UserRole.ACADEMIC, UserRole.FINANCE)
@@ -263,6 +440,34 @@ export class UsersController {
     return this.usersService.createCampus(dto, req.user.id)
   }
 
+  @Roles(UserRole.SUPER_ADMIN)
+  @Patch("campuses/:id")
+  updateCampus(@Param("id") id: string, @Body() dto: Partial<CreateCampusDto>, @Req() req: { user: AuthUser }) {
+    return this.usersService.updateCampus(id, dto, req.user.id)
+  }
+
+  @Roles(UserRole.SUPER_ADMIN)
+  @Delete("campuses/:id")
+  deleteCampus(@Param("id") id: string, @Req() req: { user: AuthUser }) {
+    return this.usersService.deleteCampus(id, req.user.id)
+  }
+
+  @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE)
+  @Patch("students/:id")
+  updateStudent(
+    @Param("id") id: string,
+    @Body() dto: { name?: string; phoneNumber?: string; address?: string; parentId?: string | null },
+    @Req() req: { user: AuthUser },
+  ) {
+    return this.usersService.updateStudent(id, dto, req.user.id)
+  }
+
+  @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE)
+  @Delete("parents/:id")
+  deleteParent(@Param("id") id: string, @Req() req: { user: AuthUser }) {
+    return this.usersService.deleteParent(id, req.user.id)
+  }
+
   @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE, UserRole.ACADEMIC)
   @Get("parents")
   listParents() {
@@ -273,6 +478,16 @@ export class UsersController {
   @Get("students")
   listStudents() {
     return this.usersService.listStudents()
+  }
+
+  @Roles(UserRole.TEACHER, UserRole.ACADEMIC, UserRole.SUPER_ADMIN)
+  @Get("students/my-classes")
+  listTeacherStudents(
+    @Req() req: { user: AuthUser },
+    @Query("subjectId") subjectId?: string,
+    @Query("levelId") levelId?: string,
+  ) {
+    return this.usersService.listTeacherStudents(req.user, subjectId, levelId)
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE)

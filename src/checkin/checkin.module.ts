@@ -55,9 +55,26 @@ export class CheckInService {
     })
   }
 
-  list(date?: string, status?: CheckInStatus) {
+  async list(user: AuthUser, date?: string, status?: CheckInStatus) {
+    let studentFilter: string | { in: string[] } | undefined
+
+    if (user.role === UserRole.STUDENT) {
+      const student = await this.prisma.student.findUnique({ where: { userId: user.id } })
+      if (!student) return []
+      studentFilter = student.id
+    } else if (user.role === UserRole.PARENT) {
+      const parent = await this.prisma.parent.findUnique({
+        where: { userId: user.id },
+        include: { students: { select: { id: true } } },
+      })
+      const childIds = parent?.students.map((s) => s.id) ?? []
+      if (childIds.length === 0) return []
+      studentFilter = { in: childIds }
+    }
+
     return this.prisma.checkIn.findMany({
       where: {
+        ...(studentFilter ? { studentId: studentFilter } : {}),
         ...(date ? { checkinDate: date } : {}),
         ...(status ? { arrivalStatus: status } : {}),
       },
@@ -125,8 +142,12 @@ export class CheckInController {
 
   @Roles(UserRole.STUDENT_SERVICE, UserRole.ACADEMIC, UserRole.PARENT, UserRole.STUDENT)
   @Get()
-  list(@Query("date") date?: string, @Query("status") status?: CheckInStatus) {
-    return this.checkIn.list(date, status)
+  list(
+    @Req() req: { user: AuthUser },
+    @Query("date") date?: string,
+    @Query("status") status?: CheckInStatus,
+  ) {
+    return this.checkIn.list(req.user, date, status)
   }
 
   @Roles(UserRole.STUDENT_SERVICE)

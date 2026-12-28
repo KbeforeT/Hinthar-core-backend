@@ -21,7 +21,6 @@ import { randomUUID } from "crypto"
 import { Type } from "class-transformer"
 import {
   IsArray,
-  IsBoolean,
   IsEmail,
   IsIn,
   IsInt,
@@ -68,8 +67,6 @@ export class ReviewPlacementDto {
 
 export class SubmitApplicationDto {
   @IsString() @IsNotEmpty() placementTestId!: string
-  @IsOptional() @IsString() studentId?: string
-  @IsOptional() @IsBoolean() isOldStudent?: boolean
   @IsOptional() @IsString() note?: string
 }
 
@@ -249,12 +246,12 @@ export class AdmissionsService {
     if (test.application) {
       throw new ConflictException("Application already submitted for this placement test")
     }
-    const isOldStudent = dto.isOldStudent ?? Boolean(dto.studentId)
+    // Never trust studentId/isOldStudent from the public application form
     return this.prisma.application.create({
       data: {
         placementTestId: test.id,
-        studentId: dto.studentId ?? null,
-        isOldStudent,
+        studentId: null,
+        isOldStudent: false,
         status: ApplicationStatus.PENDING,
         note: dto.note?.trim() || null,
       },
