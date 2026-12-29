@@ -8,6 +8,7 @@ import {
   Module,
   Post,
   Req,
+  ServiceUnavailableException,
   UnauthorizedException,
   UseGuards,
 } from "@nestjs/common"
@@ -109,29 +110,124 @@ export class AuthService {
       .catch(() => {})
   }
 
+  private async sendViaGmailApi(params: {
+    to: string
+    from?: string
+    subject: string
+    text: string
+    clientId: string
+    clientSecret: string
+    refreshToken: string
+  }) {
+    try {
+      const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: params.clientId,
+          client_secret: params.clientSecret,
+          refresh_token: params.refreshToken,
+          grant_type: "refresh_token",
+        }),
+        signal: AbortSignal.timeout(8_000),
+      })
+
+      const tokenData = (await tokenRes.json().catch(() => null)) as {
+        access_token?: string
+        error?: string
+      } | null
+      if (!tokenRes.ok || !tokenData?.access_token) {
+        this.logger.error(
+          `Gmail OAuth token refresh failed (${tokenRes.status}): ${tokenData?.error || "unknown_error"}`,
+        )
+        throw new ServiceUnavailableException("Unable to send verification code right now")
+      }
+
+      const cleanHeader = (value: string) => value.replace(/[\r\n]+/g, " ").trim()
+      const headers = [
+        ...(params.from ? [`From: ${cleanHeader(params.from)}`] : []),
+        `To: ${cleanHeader(params.to)}`,
+        `Subject: ${cleanHeader(params.subject)}`,
+        "MIME-Version: 1.0",
+        'Content-Type: text/plain; charset="UTF-8"',
+      ]
+      const raw = Buffer.from(`${headers.join("\r\n")}\r\n\r\n${params.text}`, "utf8").toString("base64url")
+
+      const sendRes = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenData.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ raw }),
+        signal: AbortSignal.timeout(8_000),
+      })
+
+      if (!sendRes.ok) {
+        const errBody = await sendRes.text().catch(() => "")
+        this.logger.error(`Gmail API send failed (${sendRes.status}): ${errBody.slice(0, 200)}`)
+        throw new ServiceUnavailableException("Unable to send verification code right now")
+      }
+    } catch (err) {
+      if (err instanceof ServiceUnavailableException) throw err
+      const msg = err instanceof Error ? err.message : "Gmail API request failed"
+      this.logger.error(`Gmail API delivery error for ${maskEmail(params.to)}: ${msg}`)
+      throw new ServiceUnavailableException("Unable to send verification code right now")
+    }
+  }
+
   private async sendOtpEmail(to: string, code: string) {
+    const subject = "Hinthar Login Verification Code"
+    const text = `Your Hinthar verification code is ${code}. It expires in ${OTP_TTL_MINUTES} minutes.`
+    const from = process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim() || undefined
+
+    // Gmail REST API over HTTPS (port 443 — works on Render Free tier where SMTP ports are blocked)
+    const gmailClientId = (process.env.GMAIL_CLIENT_ID || process.env.GOOGLE_CLIENT_ID)?.trim()
+    const gmailClientSecret = process.env.GMAIL_CLIENT_SECRET?.trim()
+    const gmailRefreshToken = process.env.GMAIL_REFRESH_TOKEN?.trim()
+    if (gmailClientId && gmailClientSecret && gmailRefreshToken) {
+      await this.sendViaGmailApi({
+        to,
+        from,
+        subject,
+        text,
+        clientId: gmailClientId,
+        clientSecret: gmailClientSecret,
+        refreshToken: gmailRefreshToken,
+      })
+      return
+    }
+
     const host = process.env.SMTP_HOST?.trim()
     const user = process.env.SMTP_USER?.trim()
     const pass = process.env.SMTP_PASS?.trim()
     const port = Number(process.env.SMTP_PORT || 587)
-    const from = process.env.SMTP_FROM?.trim() || user
 
     if (!host || !user || !pass) {
-      this.logger.warn(`SMTP not configured; OTP generated for ${maskEmail(to)}`)
+      this.logger.warn(`Email provider not configured; OTP generated for ${maskEmail(to)}`)
       return
     }
     const transporter = nodemailer.createTransport({
       host,
       port,
       secure: port === 465,
+      connectionTimeout: 8_000,
+      greetingTimeout: 8_000,
+      socketTimeout: 10_000,
       auth: { user, pass },
     })
-    await transporter.sendMail({
-      from,
-      to,
-      subject: "Hinthar Login Verification Code",
-      text: `Your Hinthar verification code is ${code}. It expires in ${OTP_TTL_MINUTES} minutes.`,
-    })
+    try {
+      await transporter.sendMail({
+        from: from || user,
+        to,
+        subject,
+        text,
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "SMTP delivery failed"
+      this.logger.error(`SMTP send failed for ${maskEmail(to)}: ${msg}`)
+      throw new ServiceUnavailableException("Unable to send verification code right now")
+    }
   }
 
   private async startOtpChallenge(user: { id: string; email: string }) {
@@ -151,7 +247,14 @@ export class AuthService {
       where: { id: created.id },
       data: { codeHash: this.otpHash(created.id, code) },
     })
-    await this.sendOtpEmail(user.email, code)
+    try {
+      await this.sendOtpEmail(user.email, code)
+    } catch (err) {
+      await this.prisma.loginOtp
+        .update({ where: { id: created.id }, data: { consumedAt: new Date() } })
+        .catch(() => {})
+      throw err
+    }
     return {
       otpRequired: true,
       challengeId: created.id,
