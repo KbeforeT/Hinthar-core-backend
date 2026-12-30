@@ -109,7 +109,9 @@ async function safeDelete<T>(fn: () => Promise<T>): Promise<T> {
     return await fn()
   } catch (err) {
     const code = (err as { code?: string })?.code
-    if (code === "P2003") throw new ConflictException("Cannot delete record because it is referenced by other records")
+    if (code === "P2003" || code === "P2014") {
+      throw new ConflictException("Cannot delete record because it is referenced by other records")
+    }
     if (code === "P2025") throw new NotFoundException("Record not found")
     throw err
   }
@@ -313,7 +315,17 @@ export class ResourcesService {
   deleteCalendar(id: string) { return safeDelete(() => this.prisma.academicCalendar.delete({ where: { id } })) }
   deleteSubject(id: string) { return safeDelete(() => this.prisma.subject.delete({ where: { id } })) }
   deleteClassRoom(id: string) { return safeDelete(() => this.prisma.classRoom.delete({ where: { id } })) }
-  deleteTeacher(id: string) { return safeDelete(() => this.prisma.teacher.delete({ where: { id } })) }
+  deleteTeacher(id: string) {
+    return safeDelete(async () => {
+      const existing = await this.prisma.teacher.findUnique({ where: { id } })
+      if (!existing) throw new NotFoundException("Teacher not found")
+      return this.prisma.$transaction(async (tx) => {
+        const deleted = await tx.teacher.delete({ where: { id } })
+        await tx.user.delete({ where: { id: existing.userId } })
+        return deleted
+      })
+    })
+  }
 }
 
 @ApiTags("resources")

@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
   Injectable,
   Module,
@@ -327,6 +328,35 @@ export class AdmissionsService {
       return { application: updatedApp, enrollment }
     })
   }
+
+  async deleteQuestion(id: string) {
+    try {
+      return await this.prisma.placementQuestion.delete({ where: { id } })
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === "P2003" || code === "P2014") {
+        throw new ConflictException("Cannot delete question because placement tests reference it")
+      }
+      if (code === "P2025") throw new NotFoundException("Placement question not found")
+      throw err
+    }
+  }
+
+  async deletePlacementTest(id: string) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.application.deleteMany({ where: { placementTestId: id, enrollment: null } })
+        return tx.placementTest.delete({ where: { id } })
+      })
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === "P2003" || code === "P2014") {
+        throw new ConflictException("Cannot delete placement test because an enrolled application references it")
+      }
+      if (code === "P2025") throw new NotFoundException("Placement test not found")
+      throw err
+    }
+  }
 }
 
 @ApiTags("admissions")
@@ -364,6 +394,20 @@ export class AdmissionsController {
   @Post("placement-questions")
   createQuestion(@Body() dto: CreateQuestionDto) {
     return this.admissions.createQuestion(dto)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ACADEMIC)
+  @Delete("placement-questions/:id")
+  deleteQuestion(@Param("id") id: string) {
+    return this.admissions.deleteQuestion(id)
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ACADEMIC)
+  @Delete("placement-tests/:id")
+  deletePlacementTest(@Param("id") id: string) {
+    return this.admissions.deletePlacementTest(id)
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

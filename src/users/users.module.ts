@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   ConflictException,
   Controller,
@@ -173,7 +174,7 @@ export class UsersService {
       return deleted
     } catch (err) {
       const code = (err as { code?: string })?.code
-      if (code === "P2003") throw new ConflictException("Cannot delete campus because it is in use")
+      if (code === "P2003" || code === "P2014") throw new ConflictException("Cannot delete campus because it is in use")
       if (code === "P2025") throw new NotFoundException("Campus not found")
       throw err
     }
@@ -211,12 +212,65 @@ export class UsersService {
 
   async deleteParent(id: string, actorId: string) {
     try {
-      const deleted = await this.prisma.parent.delete({ where: { id } })
+      const existing = await this.prisma.parent.findUnique({ where: { id } })
+      if (!existing) throw new NotFoundException("Parent not found")
+      const deleted = await this.prisma.$transaction(async (tx) => {
+        await tx.student.updateMany({ where: { parentId: id }, data: { parentId: null } })
+        const removed = await tx.parent.delete({ where: { id } })
+        await tx.user.delete({ where: { id: existing.userId } })
+        return removed
+      })
       await this.logAction(actorId, "DELETE_PARENT", "PARENT", id)
       return deleted
     } catch (err) {
       const code = (err as { code?: string })?.code
+      if (code === "P2003" || code === "P2014") throw new ConflictException("Cannot delete parent because it is referenced by other records")
       if (code === "P2025") throw new NotFoundException("Parent not found")
+      throw err
+    }
+  }
+
+  async deleteStudent(id: string, actorId: string) {
+    try {
+      const existing = await this.prisma.student.findUnique({ where: { id } })
+      if (!existing) throw new NotFoundException("Student not found")
+      const deleted = await this.prisma.$transaction(async (tx) => {
+        await tx.examMark.deleteMany({ where: { studentId: id } })
+        await tx.studentAttendance.deleteMany({ where: { studentId: id } })
+        await tx.checkIn.deleteMany({ where: { studentId: id } })
+        await tx.payment.deleteMany({ where: { studentId: id } })
+        await tx.enrollment.deleteMany({ where: { studentId: id } })
+        await tx.application.updateMany({ where: { studentId: id }, data: { studentId: null } })
+        const removed = await tx.student.delete({ where: { id } })
+        await tx.user.delete({ where: { id: existing.userId } })
+        return removed
+      })
+      await this.logAction(actorId, "DELETE_STUDENT", "STUDENT", id)
+      return deleted
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === "P2003" || code === "P2014") throw new ConflictException("Cannot delete student because it is referenced by other records")
+      if (code === "P2025") throw new NotFoundException("Student not found")
+      throw err
+    }
+  }
+
+  async deleteStaffUser(id: string, actorId: string) {
+    if (id === actorId) {
+      throw new BadRequestException("You cannot delete your own account")
+    }
+    try {
+      const existing = await this.prisma.user.findUnique({ where: { id } })
+      if (!existing) throw new NotFoundException("Staff user not found")
+      const deleted = await this.prisma.user.delete({ where: { id } })
+      await this.logAction(actorId, "DELETE_STAFF", "USER", id)
+      return { id: deleted.id, email: deleted.email }
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === "P2003" || code === "P2014") {
+        throw new ConflictException("Cannot delete staff user because they have linked audit logs or reviews")
+      }
+      if (code === "P2025") throw new NotFoundException("Staff user not found")
       throw err
     }
   }
@@ -460,6 +514,18 @@ export class UsersController {
     @Req() req: { user: AuthUser },
   ) {
     return this.usersService.updateStudent(id, dto, req.user.id)
+  }
+
+  @Roles(UserRole.SUPER_ADMIN)
+  @Delete("staff/:id")
+  deleteStaff(@Param("id") id: string, @Req() req: { user: AuthUser }) {
+    return this.usersService.deleteStaffUser(id, req.user.id)
+  }
+
+  @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE)
+  @Delete("students/:id")
+  deleteStudent(@Param("id") id: string, @Req() req: { user: AuthUser }) {
+    return this.usersService.deleteStudent(id, req.user.id)
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.STUDENT_SERVICE)
